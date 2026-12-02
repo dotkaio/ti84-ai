@@ -9,7 +9,7 @@ namespace WebUi {
 struct PortalState {
     String savedSSID;
     String savedEapIdentity;
-    bool hasApiKey = false;
+    bool hasGatewayKey = false;
     bool debugApEnabled = DEFAULT_DEBUG_AP_ENABLED;
     uint8_t cameraProfile = CAM_PROFILE_DEFAULT;
     bool photoRecapEnabled = DEFAULT_PHOTO_RECAP_ENABLED;
@@ -93,8 +93,8 @@ button:hover{background:#00b894}
 <div>Saved WiFi: )rawliteral";
     html += state.savedSSID.length() > 0 ? htmlEscape(state.savedSSID) : "(none)";
     html += R"rawliteral(</div>
-<div>Saved API key: )rawliteral";
-    html += state.hasApiKey ? "present" : "missing";
+<div>Saved Gateway key: )rawliteral";
+    html += state.hasGatewayKey ? "present" : "missing";
     html += R"rawliteral(</div>
 <div>EAP Identity: )rawliteral";
     html += state.savedEapIdentity.length() > 0 ? htmlEscape(state.savedEapIdentity) : "(none - standard WiFi)";
@@ -122,11 +122,14 @@ button:hover{background:#00b894}
     html += htmlEscape(state.savedEapIdentity);
     html += R"rawliteral(">
 <div class="info">For eduroam / WPA2-Enterprise. Set SSID to "eduroam", enter your school identity here, and your password above. Leave blank for normal WiFi.</div>
-<label>OpenAI API Key</label>
-<input name="apikey" placeholder="Leave blank to keep current key">
-<div class="info">Current key is )rawliteral";
-    html += state.hasApiKey ? "saved." : "not saved yet.";
-    html += R"rawliteral( Get yours at platform.openai.com/api-keys</div>
+<label for="gateway_key">Vercel AI Gateway API Key</label>
+<input id="gateway_key" name="gateway_key" type="password" autocomplete="off")rawliteral";
+    html += state.hasGatewayKey ? "" : " required";
+    html += R"rawliteral(>
+<div class="info">)rawliteral";
+    html += state.hasGatewayKey ? "Leave blank to keep the saved key."
+                                : "Create a key in your Vercel AI Gateway dashboard.";
+    html += R"rawliteral(</div>
 <div class="toggle">
 <input id="debugap" name="debugap" type="checkbox")rawliteral";
     html += checkedAttr(state.debugApEnabled);
@@ -209,8 +212,8 @@ code{color:#93c5fd}
 <img id="live" src="/capture.jpg?ts=0" alt="Live camera preview">
 </div>
 <div class="card">
-<p><strong>Last image sent to OpenAI</strong>: <code>/last.jpg</code></p>
-<img id="last" src="/last.jpg?ts=0" alt="Last image sent to OpenAI">
+<p><strong>Last image sent to AI Gateway</strong>: <code>/last.jpg</code></p>
+<img id="last" src="/last.jpg?ts=0" alt="Last image sent to AI Gateway">
 </div>
 <script>
 function refreshLive(){document.getElementById('live').src='/capture.jpg?ts='+Date.now();}

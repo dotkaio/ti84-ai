@@ -4,11 +4,20 @@
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
+#include <algorithm>
+#include <array>
 
 #include "config.h"
 #include "wifi_manager.h"
 
-namespace OpenAI {
+namespace AIGateway {
+
+struct ConversationTurn {
+    String prompt;
+    String response;
+};
+
+using Conversation = std::array<ConversationTurn, 4>;
 
 namespace {
 
@@ -21,16 +30,13 @@ constexpr uint16_t kHttpConnectTimeoutMs = 15000;
 constexpr uint32_t kHttpRequestTimeoutMs = 60000;
 constexpr size_t kResponseParseSlack = 4096;
 constexpr size_t kErrorParseSlack = 2048;
-constexpr size_t kResponseIdDocCapacity = 128;
 constexpr char kDefaultVisionPrompt[] = "Read the image and answer.";
 
 struct RequestOptions {
-    String userMessage;
-    String imageBase64;
+    const String &userMessage;
+    const String &imageBase64;
     String instructions;
-    bool isVision = false;
-    bool includePreviousResponse = false;
-    bool updateConversationState = false;
+    bool isVision;
 };
 
 struct RequestResult {
@@ -38,7 +44,7 @@ struct RequestResult {
     String rawBody = "";
 };
 
-String previousResponseId = "";
+Conversation conversation;
 
 void appendJsonString(String &out, const String &value) {
     out += '"';
@@ -68,14 +74,6 @@ void appendJsonString(String &out, const String &value) {
     out += '"';
 }
 
-bool shouldStoreResponse(const RequestOptions &options) {
-    return !options.isVision && options.updateConversationState;
-}
-
-bool shouldUsePreviousResponse(const RequestOptions &options) {
-    return options.includePreviousResponse && previousResponseId.length() > 0;
-}
-
 String buildVisionInstructions() {
     String instructions = CAMERA_PROMPT;
     if (WifiManager::photoRecapEnabled()) {
@@ -91,10 +89,10 @@ void logDnsState(const char *prefix) {
                   WiFi.dnsIP(1).toString().c_str());
 }
 
-bool ensureOpenAIHostResolves() {
+bool ensureGatewayHostResolves() {
     IPAddress resolved;
-    if (WiFi.hostByName(OPENAI_HOST, resolved)) {
-        Serial.printf("DNS OK: %s -> %s\n", OPENAI_HOST, resolved.toString().c_str());
+    if (WiFi.hostByName(GATEWAY_HOST, resolved)) {
+        Serial.printf("DNS OK: %s -> %s\n", GATEWAY_HOST, resolved.toString().c_str());
         return true;
     }
 
@@ -106,9 +104,9 @@ bool ensureOpenAIHostResolves() {
         return false;
     }
 
-    if (WiFi.hostByName(OPENAI_HOST, resolved)) {
+    if (WiFi.hostByName(GATEWAY_HOST, resolved)) {
         Serial.printf("DNS OK after reconnect: %s -> %s\n",
-                      OPENAI_HOST, resolved.toString().c_str());
+                      GATEWAY_HOST, resolved.toString().c_str());
         return true;
     }
 
@@ -119,32 +117,34 @@ bool ensureOpenAIHostResolves() {
 void addTextInputMessage(JsonArray input, const char *role, const String &text) {
     JsonObject message = input.createNestedObject();
     message["role"] = role;
-    JsonArray content = message.createNestedArray("content");
-    JsonObject part = content.createNestedObject();
-    part["type"] = "input_text";
-    part["text"] = text;
+    message["content"] = text.c_str();
 }
 
 String buildTextRequestBody(const RequestOptions &options) {
-    const size_t capacity =
-        1536 + options.instructions.length() + options.userMessage.length() + previousResponseId.length();
-    DynamicJsonDocument doc(capacity);
+    const size_t messageCount = 2 * conversation.size() + 1;
+    DynamicJsonDocument doc(JSON_OBJECT_SIZE(6) + JSON_ARRAY_SIZE(messageCount) +
+                            messageCount * JSON_OBJECT_SIZE(2));
 
-    doc["model"] = OPENAI_MODEL;
-    doc["instructions"] = options.instructions;
+    doc["model"] = GATEWAY_MODEL;
+    doc["instructions"] = options.instructions.c_str();
     doc["temperature"] = kRequestTemperature;
     doc["max_output_tokens"] = kMaxOutputTokens;
-    doc["store"] = shouldStoreResponse(options);
-
-    if (shouldUsePreviousResponse(options)) {
-        doc["previous_response_id"] = previousResponseId;
-    }
+    doc["store"] = false;
 
     JsonArray input = doc.createNestedArray("input");
+    // Gateway HTTP requests carry their earlier messages in the input array.
+    for (const ConversationTurn &turn : conversation) {
+        if (turn.prompt.length() > 0) {
+            addTextInputMessage(input, "user", turn.prompt);
+            addTextInputMessage(input, "assistant", turn.response);
+        }
+    }
     addTextInputMessage(input, "user", options.userMessage);
 
     String body;
-    body.reserve(capacity);
+    if (doc.overflowed() || !body.reserve(measureJson(doc))) {
+        return "";
+    }
     serializeJson(doc, body);
     return body;
 }
@@ -160,15 +160,17 @@ String buildVisionRequestBody(const RequestOptions &options) {
 
     String body;
     // Reserve once so we do not keep reallocating while appending a 100KB+ image.
-    body.reserve(strlen(OPENAI_MODEL) + options.instructions.length() + prompt.length() +
-                 options.imageBase64.length() + 256);
+    if (!body.reserve(strlen(GATEWAY_MODEL) + options.instructions.length() + prompt.length() +
+                      options.imageBase64.length() + 320)) {
+        return "";
+    }
     body += "{\"model\":";
-    appendJsonString(body, OPENAI_MODEL);
+    appendJsonString(body, GATEWAY_MODEL);
     body += ",\"instructions\":";
     appendJsonString(body, options.instructions);
-    body += ",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":";
+    body += ",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":";
     appendJsonString(body, prompt);
-    body += "},{\"type\":\"input_image\",\"image_url\":\"data:image/jpeg;base64,";
+    body += "},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/jpeg;base64,";
     body += options.imageBase64;
     body += "\"}]}],\"max_output_tokens\":";
     body += String(kMaxOutputTokens);
@@ -183,19 +185,15 @@ String buildRequestBody(const RequestOptions &options) {
                             : buildTextRequestBody(options);
 }
 
-String extractOutputText(const String &rawResponse) {
+bool extractOutputText(const String &rawResponse, String &content) {
     DynamicJsonDocument doc(rawResponse.length() + kResponseParseSlack);
     const DeserializationError err = deserializeJson(doc, rawResponse);
     if (err) {
-        return "Error: malformed response";
+        content = "Error: malformed response";
+        return false;
     }
 
     JsonArray output = doc["output"].as<JsonArray>();
-    if (output.isNull()) {
-        return "Error: no content in response";
-    }
-
-    String content;
     for (JsonObject item : output) {
         const char *itemType = item["type"] | "";
         if (strcmp(itemType, "message") != 0) {
@@ -213,22 +211,11 @@ String extractOutputText(const String &rawResponse) {
         }
     }
 
-    return content.length() > 0 ? content : String("Error: no content in response");
-}
-
-String extractResponseId(const String &rawResponse) {
-    StaticJsonDocument<32> filter;
-    filter["id"] = true;
-
-    DynamicJsonDocument doc(kResponseIdDocCapacity);
-    const DeserializationError err =
-        deserializeJson(doc, rawResponse, DeserializationOption::Filter(filter));
-    if (err) {
-        return "";
+    if (content.length() == 0) {
+        content = "Error: no content in response";
+        return false;
     }
-
-    const char *id = doc["id"] | "";
-    return String(id);
+    return true;
 }
 
 String extractErrorMessage(const String &rawResponse) {
@@ -255,12 +242,12 @@ RequestResult runRequest(const String &body, const String &apiKey) {
     RequestResult result;
 
     WiFiClientSecure client;
-    client.setInsecure();
+    client.useBuiltinCACertBundle();
     client.setHandshakeTimeout(30);
     client.setTimeout(30);
 
     HTTPClient http;
-    const String url = "https://" + String(OPENAI_HOST) + String(OPENAI_PATH);
+    const String url = "https://" + String(GATEWAY_HOST) + String(GATEWAY_PATH);
     if (!http.begin(client, url)) {
         result.rawBody = "begin failed";
         return result;
@@ -295,60 +282,42 @@ RequestResult runRequestWithRetry(const String &body, const String &apiKey) {
     WifiManager::disconnect();
     delay(kWifiReconnectDelayMs);
     WifiManager::connect(kWifiReconnectTimeoutMs);
-    ensureOpenAIHostResolves();
+    ensureGatewayHostResolves();
     return runRequest(body, apiKey);
 }
 
-}  // namespace
-
-void clearConversation() {
-    previousResponseId = "";
-    Serial.println("Conversation cleared");
-}
-
-String conversationResponseId() {
-    return previousResponseId;
-}
-
-void setConversationResponseId(const String &responseId) {
-    previousResponseId = responseId;
-}
-
-String chat(const String &userMessage,
-            const String &imageBase64 = "",
-            bool includeHistory = false,
-            bool updateTextHistory = false) {
+String chat(const String &userMessage, const String &imageBase64) {
     if (!WifiManager::isConnected()) {
         return "Error: WiFi not connected";
     }
 
-    const String apiKey = WifiManager::getAPIKey();
+    const String apiKey = WifiManager::getGatewayKey();
     if (apiKey.length() == 0) {
-        return "Error: No API key configured";
+        return "Error: No Gateway key configured";
     }
 
-    RequestOptions options;
-    options.userMessage = userMessage;
-    options.imageBase64 = imageBase64;
-    options.includePreviousResponse = includeHistory;
-    options.updateConversationState = updateTextHistory;
-    options.isVision = imageBase64.length() > 0;
-    options.instructions = options.isVision ? buildVisionInstructions() : String(SYSTEM_PROMPT);
-
-    if (!ensureOpenAIHostResolves()) {
+    if (!ensureGatewayHostResolves()) {
         return "DNS ERROR";
     }
 
+    const bool isVision = imageBase64.length() > 0;
+    const RequestOptions options{userMessage, imageBase64,
+                                 isVision ? buildVisionInstructions() : String(SYSTEM_PROMPT),
+                                 isVision};
     const String body = buildRequestBody(options);
-    RequestResult result = runRequestWithRetry(body, apiKey);
+    if (body.length() == 0) {
+        return "Error: Request too large";
+    }
+    const RequestResult result = runRequestWithRetry(body, apiKey);
 
     String response;
     if (result.httpCode == 200) {
-        response = extractOutputText(result.rawBody);
-
-        if (shouldStoreResponse(options)) {
-            previousResponseId = extractResponseId(result.rawBody);
+        if (extractOutputText(result.rawBody, response) && !isVision) {
+            std::move(conversation.begin() + 1, conversation.end(), conversation.begin());
+            conversation.back() = {userMessage, response};
         }
+    } else if (result.httpCode == 401 || result.httpCode == 403) {
+        response = "Error: Gateway access denied";
     } else if (result.httpCode > 0) {
         response = "API error " + String(result.httpCode) + ": " +
                    extractErrorMessage(result.rawBody);
@@ -365,17 +334,28 @@ String chat(const String &userMessage,
     return response;
 }
 
+}  // namespace
+
+const Conversation &currentConversation() {
+    return conversation;
+}
+
+void swapConversation(Conversation &other) {
+    conversation.swap(other);
+}
+
 String ask(const String &prompt) {
-    clearConversation();
-    return chat(prompt, "", false, true);
+    conversation = {};
+    Serial.println("Conversation cleared");
+    return chat(prompt, "");
 }
 
 String reply(const String &prompt) {
-    return chat(prompt, "", true, true);
+    return chat(prompt, "");
 }
 
 String solveImage(const String &imageBase64) {
-    return chat("", imageBase64, false, false);
+    return chat("", imageBase64);
 }
 
-}  // namespace OpenAI
+}  // namespace AIGateway

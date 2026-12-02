@@ -1,6 +1,9 @@
 .pio/
+.venv/
 .vs/
 .claude/
+/calculator-ce/bin/
+/calculator-ce/obj/
 
 # Editor settings
 .vscode/
@@ -18,5 +21,6 @@ __pycache__/
 *.pyc
 
 # OS cruft
+.DS_Store
 Thumbs.db
 Desktop.ini

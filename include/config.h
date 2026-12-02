@@ -21,10 +21,10 @@
 #define CAM_PROFILE_HIGH      2
 #define CAM_PROFILE_DEFAULT   CAM_PROFILE_BALANCED
 
-// OpenAI
-#define OPENAI_HOST   "api.openai.com"
-#define OPENAI_PATH   "/v1/responses"
-#define OPENAI_MODEL  "gpt-5.4"
+// Vercel AI Gateway
+#define GATEWAY_HOST  "ai-gateway.vercel.sh"
+#define GATEWAY_PATH  "/v1/responses"
+#define GATEWAY_MODEL "deepseek/deepseek-v4.1-flash-1017"
 
 // WiFi AP portals
 // Keep these TI-friendly so the calculator can display them cleanly.
@@ -40,7 +40,7 @@
 #define NVS_NAMESPACE  "ti84cfg"
 #define NVS_KEY_SSID   "wifi_ssid"
 #define NVS_KEY_PASS   "wifi_pass"
-#define NVS_KEY_APIKEY "api_key"
+#define NVS_KEY_GATEWAY_KEY "gateway_key"
 #define NVS_KEY_DEBUGAP "debug_ap"
 #define NVS_KEY_CAMPROF "cam_prof"
 #define NVS_KEY_EAP_IDENTITY "eap_id"

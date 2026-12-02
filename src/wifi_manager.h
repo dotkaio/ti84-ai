@@ -16,7 +16,7 @@ namespace WifiManager {
 static Preferences prefs;
 static String savedSSID;
 static String savedPass;
-static String savedAPIKey;
+static String savedGatewayKey;
 static String savedEapIdentity;
 static bool savedDebugApEnabled = DEFAULT_DEBUG_AP_ENABLED;
 static uint8_t savedCameraProfile = CAM_PROFILE_DEFAULT;
@@ -40,14 +40,14 @@ void startDebugAccessPoint();
 
 void cacheSettings(const String &ssid,
                    const String &pass,
-                   const String &apiKey,
+                   const String &gatewayKey,
                    const String &eapIdentity,
                    bool debugApEnabled,
                    uint8_t cameraProfile,
                    bool photoRecapEnabled) {
     savedSSID = ssid;
     savedPass = pass;
-    savedAPIKey = apiKey;
+    savedGatewayKey = gatewayKey;
     savedEapIdentity = eapIdentity;
     savedDebugApEnabled = debugApEnabled;
     savedCameraProfile = normalizeCameraProfileValue(cameraProfile);
@@ -67,34 +67,34 @@ void loadCredentials() {
     prefs.begin(NVS_NAMESPACE, true);
     cacheSettings(prefs.getString(NVS_KEY_SSID, ""),
                   prefs.getString(NVS_KEY_PASS, ""),
-                  prefs.getString(NVS_KEY_APIKEY, ""),
+                  prefs.getString(NVS_KEY_GATEWAY_KEY, ""),
                   prefs.getString(NVS_KEY_EAP_IDENTITY, ""),
                   prefs.getBool(NVS_KEY_DEBUGAP, DEFAULT_DEBUG_AP_ENABLED),
                   prefs.getUChar(NVS_KEY_CAMPROF, CAM_PROFILE_DEFAULT),
                   prefs.getBool(NVS_KEY_PHOTORECAP, DEFAULT_PHOTO_RECAP_ENABLED));
     prefs.end();
-    Serial.printf("NVS loaded: SSID='%s' EAP='%s' pass_len=%d apikey_len=%d enterprise=%d\n",
-                  savedSSID.c_str(), savedEapIdentity.c_str(),
-                  savedPass.length(), savedAPIKey.length(), savedEapIdentity.length() > 0);
+    Serial.printf("NVS loaded: WiFi=%d gateway_key=%d enterprise=%d\n",
+                  savedSSID.length() > 0, savedGatewayKey.length() > 0,
+                  savedEapIdentity.length() > 0);
 }
 
 void saveSettings(const String &ssid,
                   const String &passInput,
-                  const String &apiKeyInput,
+                  const String &gatewayKeyInput,
                   const String &eapIdentity,
                   bool debugApEnabled,
                   uint8_t cameraProfile,
                   bool photoRecapEnabled) {
     const String effectivePass =
         (passInput.length() == 0 && ssid == savedSSID) ? savedPass : passInput;
-    const String effectiveApiKey =
-        (apiKeyInput.length() > 0) ? apiKeyInput : savedAPIKey;
+    const String effectiveGatewayKey =
+        (gatewayKeyInput.length() > 0) ? gatewayKeyInput : savedGatewayKey;
     const uint8_t effectiveCameraProfile = normalizeCameraProfileValue(cameraProfile);
 
     prefs.begin(NVS_NAMESPACE, false);
     prefs.putString(NVS_KEY_SSID, ssid);
     prefs.putString(NVS_KEY_PASS, effectivePass);
-    prefs.putString(NVS_KEY_APIKEY, effectiveApiKey);
+    prefs.putString(NVS_KEY_GATEWAY_KEY, effectiveGatewayKey);
     prefs.putString(NVS_KEY_EAP_IDENTITY, eapIdentity);
     prefs.putBool(NVS_KEY_DEBUGAP, debugApEnabled);
     prefs.putUChar(NVS_KEY_CAMPROF, effectiveCameraProfile);
@@ -103,17 +103,17 @@ void saveSettings(const String &ssid,
 
     cacheSettings(ssid,
                   effectivePass,
-                  effectiveApiKey,
+                  effectiveGatewayKey,
                   eapIdentity,
                   debugApEnabled,
                   effectiveCameraProfile,
                   photoRecapEnabled);
 }
 
-String getAPIKey() { return savedAPIKey; }
+String getGatewayKey() { return savedGatewayKey; }
 String getEapIdentity() { return savedEapIdentity; }
 bool isEnterprise() { return savedEapIdentity.length() > 0; }
-bool hasCredentials() { return savedSSID.length() > 0 && savedAPIKey.length() > 0; }
+bool hasCredentials() { return savedSSID.length() > 0 && savedGatewayKey.length() > 0; }
 bool isDebugApEnabled() { return savedDebugApEnabled; }
 uint8_t cameraQualityProfile() { return savedCameraProfile; }
 bool photoRecapEnabled() { return savedPhotoRecapEnabled; }
@@ -323,7 +323,7 @@ void startConfigPortal() {
         WebUi::PortalState state;
         state.savedSSID = savedSSID;
         state.savedEapIdentity = savedEapIdentity;
-        state.hasApiKey = savedAPIKey.length() > 0;
+        state.hasGatewayKey = savedGatewayKey.length() > 0;
         state.debugApEnabled = savedDebugApEnabled;
         state.cameraProfile = savedCameraProfile;
         state.photoRecapEnabled = savedPhotoRecapEnabled;
@@ -333,23 +333,22 @@ void startConfigPortal() {
     configServer.on("/save", HTTP_POST, []() {
         const String ssid = configServer.arg("ssid");
         const String pass = configServer.arg("pass");
-        const String apikey = configServer.arg("apikey");
+        String gatewayKey = configServer.arg("gateway_key");
+        gatewayKey.trim();
         const String eapIdentity = configServer.arg("eap_identity");
         const bool debugApEnabled = configServer.hasArg("debugap");
         const bool photoRecapEnabled = configServer.hasArg("photo_recap");
         const uint8_t cameraProfile =
             normalizeCameraProfileValue(
                 static_cast<uint8_t>(configServer.arg("cam_profile").toInt()));
-        const String effectiveApiKey = apikey.length() > 0 ? apikey : savedAPIKey;
-
-        if (ssid.length() == 0 || effectiveApiKey.length() == 0) {
-            configServer.send(400, "text/plain", "WiFi SSID and API key are required");
+        if (ssid.length() == 0 || (gatewayKey.length() == 0 && savedGatewayKey.length() == 0)) {
+            configServer.send(400, "text/plain", "WiFi SSID and a Vercel AI Gateway API key are required");
             return;
         }
 
         saveSettings(ssid,
                      pass,
-                     apikey,
+                     gatewayKey,
                      eapIdentity,
                      debugApEnabled,
                      cameraProfile,

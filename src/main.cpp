@@ -1,12 +1,14 @@
 #include <Arduino.h>
 #include <algorithm>
+#ifndef TIAI_CE_USB
 #include <CBL2.h>
 #include <TIVar.h>
+#include "program_data.h"
+#endif
 
+#include "ai_gateway.h"
 #include "camera.h"
 #include "config.h"
-#include "openai_client.h"
-#include "program_data.h"
 #include "wifi_manager.h"
 
 namespace {
@@ -17,6 +19,8 @@ constexpr int kMaxResponseLines = 72;
 constexpr int kResponseWindowLines = 5;
 constexpr unsigned long kHeartbeatIntervalMs = 10000;
 constexpr unsigned long kProgramSendDelayMs = 300;
+constexpr char kUsbCameraPing[] = "TI84_CAMERA_PING";
+constexpr char kUsbCameraCapture[] = "TI84_CAMERA_CAPTURE";
 constexpr uint8_t kTiMachineIdComputer = 0x23;
 constexpr uint8_t kTiVarTypeProgram = 0x05;
 constexpr uint8_t kTiCmdRequestToSend = 0xC9;
@@ -45,9 +49,11 @@ enum CommandId : long {
     kCommandShowPreviousResponse = 9,
 };
 
+#ifndef TIAI_CE_USB
 CBL2 cbl;
 uint8_t header[kHeaderBufferLen];
 uint8_t data[kMaxDataLen];
+#endif
 
 bool unlocked = false;
 bool unlockArmed = false;
@@ -64,9 +70,61 @@ int previousTopLine = 0;
 int previousTotalResponseLines = 0;
 String previousResponseLines[kMaxResponseLines];
 bool previousResponseAvailable = false;
-String previousConversationResponseId = "";
+AIGateway::Conversation previousConversation;
 String queuedResponse = "";
 bool responseReady = false;
+String usbCommandBuffer = "";
+bool usbCommandOverflow = false;
+#ifdef TIAI_CE_USB
+void handleCeCommand(const String &command);
+#endif
+
+void handleUsbCameraCommand(const String &command) {
+#ifdef TIAI_CE_USB
+    if (command.startsWith("TIAI ")) {
+        handleCeCommand(command.substring(5));
+        return;
+    }
+#endif
+    if (command == kUsbCameraPing) {
+        Serial.println("TI84_CAMERA_READY");
+        return;
+    }
+    if (command != kUsbCameraCapture) {
+        return;
+    }
+
+    uint8_t *jpeg = nullptr;
+    size_t jpegLen = 0;
+    if (!Camera::capturePreviewJpeg(&jpeg, &jpegLen)) {
+        Serial.println("TI84_CAMERA_ERROR");
+        return;
+    }
+
+    Serial.printf("TI84_CAMERA_JPEG %u\n", static_cast<unsigned>(jpegLen));
+    Serial.write(jpeg, jpegLen);
+    Serial.flush();
+    free(jpeg);
+}
+
+void handleUsbCameraCommands() {
+    while (Serial.available() > 0) {
+        const char c = static_cast<char>(Serial.read());
+        if (c == '\n' || c == '\r') {
+            if (!usbCommandOverflow && usbCommandBuffer.length() > 0) {
+                handleUsbCameraCommand(usbCommandBuffer);
+            }
+            usbCommandBuffer = "";
+            usbCommandOverflow = false;
+            continue;
+        }
+        if (usbCommandBuffer.length() < 255 && !usbCommandOverflow) {
+            usbCommandBuffer += c;
+        } else {
+            usbCommandOverflow = true;
+        }
+    }
+}
 
 const String &blankResponseLine() {
     static const String line = []() {
@@ -128,7 +186,7 @@ void saveCurrentResponseAsPrevious() {
     for (int i = 0; i < kMaxResponseLines; i++) {
         previousResponseLines[i] = responseLines[i];
     }
-    previousConversationResponseId = OpenAI::conversationResponseId();
+    previousConversation = AIGateway::currentConversation();
     previousResponseAvailable = previousTotalResponseLines > 0;
 }
 
@@ -152,6 +210,7 @@ void queueError(const String &value) {
     queueResponse("ERR:" + value);
 }
 
+#ifndef TIAI_CE_USB
 void scheduleProgramSend() {
     sendProgramFlag = true;
     sendProgramAt = millis() + kProgramSendDelayMs;
@@ -271,6 +330,8 @@ void sendProgramVariable() {
         Serial.println("Program send failed after retry");
     }
 }
+
+#endif
 
 void clearResponseLines() {
     for (String &line : responseLines) {
@@ -417,9 +478,7 @@ void restorePreviousResponse() {
     std::swap(totalResponseLines, previousTotalResponseLines);
     swapDisplayLineArrays(responseLines, previousResponseLines);
 
-    const String currentConversationResponseId = OpenAI::conversationResponseId();
-    OpenAI::setConversationResponseId(previousConversationResponseId);
-    previousConversationResponseId = currentConversationResponseId;
+    AIGateway::swapConversation(previousConversation);
     previousResponseAvailable = previousTotalResponseLines > 0;
 
     queueCurrentWindow();
@@ -470,8 +529,8 @@ void cmdSnapSolve() {
         return;
     }
 
-    Serial.println("Sending to OpenAI vision...");
-    setResponse(OpenAI::solveImage(imageBase64));
+    Serial.println("Sending photo to Vercel AI Gateway...");
+    setResponse(AIGateway::solveImage(imageBase64));
     queueCurrentWindow();
 }
 
@@ -515,7 +574,7 @@ void handleTextPrompt(const String &text, bool isReply) {
     if (isReply) {
         saveCurrentResponseAsPrevious();
     }
-    setResponse(isReply ? OpenAI::reply(text) : OpenAI::ask(text));
+    setResponse(isReply ? AIGateway::reply(text) : AIGateway::ask(text));
     queueCurrentWindow();
 }
 
@@ -554,6 +613,44 @@ void dispatchUnlockedCommand(long value) {
     }
 }
 
+#ifdef TIAI_CE_USB
+void writeCeResponse(const String &value) {
+    // Start on a fresh line even if a preceding diagnostic did not end in one.
+    Serial.print("\nTIAI/1 ");
+    for (size_t i = 0; i < value.length(); ++i) {
+        const unsigned char c = value[i];
+        Serial.write(c >= 32 && c <= 126 ? c : '?');
+    }
+    Serial.write('\n');
+}
+
+void handleCeCommand(const String &command) {
+    if (command == "PING") {
+        writeCeResponse("CE READY");
+        return;
+    }
+    if (command == "POLL") {
+        writeCeResponse(responseReady ? queuedResponse : String("READY"));
+        clearQueuedResponse();
+        return;
+    }
+
+    clearQueuedResponse();
+    if (command.startsWith("ASK ")) {
+        handleTextPrompt(command.substring(4), false);
+    } else if (command.startsWith("REPLY ")) {
+        handleTextPrompt(command.substring(6), true);
+    } else if (command.length() == 1 && command[0] >= '1' &&
+               command[0] <= '9' && command[0] != '4' && command[0] != '8') {
+        dispatchUnlockedCommand(command[0] - '0');
+    } else {
+        queueError("UNKNOWN CMD");
+    }
+    // The CE receives exactly one frame per request. Wi-Fi connection is polled.
+    writeCeResponse(responseReady ? queuedResponse : String("READY"));
+    clearQueuedResponse();
+}
+#else
 void handleInboundCommandValue(long value, const char *sourceLabel) {
     if (!unlocked) {
         if (value == PASSWORD) {
@@ -579,9 +676,11 @@ void handleInboundCommandValue(long value, const char *sourceLabel) {
     unlockArmed = false;
     dispatchUnlockedCommand(value);
 }
+#endif
 
 }  // namespace
 
+#ifndef TIAI_CE_USB
 int onReceived(uint8_t type, enum Endpoint model, int datalen) {
     Serial.printf("RX: type=0x%02X len=%d\n", type, datalen);
 
@@ -652,9 +751,14 @@ int onRequest(uint8_t type, enum Endpoint model, int *headerLen, int *dataLen, d
     Serial.printf("REQ: send len=%d\n", len);
     return 0;
 }
+#endif
 
 void setup() {
     Serial.begin(115200);
+#ifdef TIAI_CE_USB
+    Serial.setRxBufferSize(512);
+    Serial.enableReboot(false);
+#endif
     delay(3000);
     Serial.println("\n=== TI-84 AI Firmware ===");
     Serial.printf("PIN_TIP=%d, PIN_RING=%d\n", PIN_TIP, PIN_RING);
@@ -665,9 +769,11 @@ void setup() {
     Camera::applyQualityProfile(WifiManager::cameraQualityProfile());
     Serial.println("Camera init deferred until first photo/debug use.");
 
+#ifndef TIAI_CE_USB
     cbl.setLines(PIN_TIP, PIN_RING);
     cbl.resetLines();
     cbl.setupCallbacks(header, data, kMaxDataLen, onReceived, onRequest);
+#endif
 
     if (!WifiManager::hasCredentials()) {
         Serial.println("No credentials. Starting config portal...");
@@ -680,7 +786,10 @@ void setup() {
 }
 
 void loop() {
+    handleUsbCameraCommands();
+#ifndef TIAI_CE_USB
     cbl.eventLoopTick(true);
+#endif
 
     const unsigned long now = millis();
     if (now - lastHeartbeat >= kHeartbeatIntervalMs) {
@@ -700,11 +809,13 @@ void loop() {
         }
     }
 
+#ifndef TIAI_CE_USB
     if (sendProgramFlag && millis() >= sendProgramAt) {
         sendProgramFlag = false;
         Serial.println(">>> sendProgramFlag! Sending program...");
         sendProgramVariable();
     }
+#endif
 
     if (startConfigFlag && !responseReady) {
         startConfigFlag = false;
