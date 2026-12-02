@@ -1,0 +1,38 @@
+# TI-84 Plus CE Python bench log
+
+## 12-01-26
+
+| Test | Result | Evidence |
+| --- | --- | --- |
+| XIAO USB camera preview | Pass | The Mac served two distinct, complete JPEG frames over USB. Kaio saw the preview update in the browser. |
+| Stock calculator USB connection | Pass | The physical TI-84 Plus CE Python on OS 5.6.0.0020 acknowledged normal Direct USB link mode on the Mac. |
+| Remote text on the physical screen | Pass | The Mac sent `"HELLO KAIO"` as individual USB key events. The TI-84 acknowledged every event. A USB screen capture and Kaio's visual check both confirmed the text on the home screen. |
+| Vercel AI Gateway text stream | Pass | A separate request from the Mac to DeepSeek V4.1 Flash 1017 returned HTTP 200, one text delta, and the completion event. |
+| Direct XIAO-to-calculator USB | Pending | The successful display test used the Mac as host. The external Mini-A OTG adapter and the stock Hub handshake were not tested. |
+| Live AI text on the physical screen | Pass from Mac | Submitted a bench prompt to the temporary phone web bridge from the Mac. DeepSeek V4.1 Flash 1017 streamed through Vercel AI Gateway, and the calculator USB screen capture showed `THE CALCULATOR IS ONLINE` after the response was entered. |
+| Math image to physical screen | Pass with web sample | Sent only an image crop of [OpenStax exercise 3.12](https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf#page=257) to DeepSeek V4.1 Flash 1017 through Vercel AI Gateway. It streamed the correct transcription and derivative, `4*x^3`. The exact short result was sent over Mac USB and verified in a calculator screen capture. |
+| Definite integral to physical screen | Pass with web sample | DeepSeek correctly read the negative lower bound, upper bound, and integrand from an image-only crop of [OpenStax exercise 170](https://assets.openstax.org/oscms-prodcms/media/documents/CalculusVolume1-OP.pdf#page=571). It returned `-3/2`, independently checked by evaluating the antiderivative at the endpoints. The TI-84 USB screen capture showed `INT -1 TO 2 IS -3/2`. Clearing while the previous MathPrint expression still had focus appended text inside it. Returning to the home entry before typing produced a clean display. |
+| Formatted physical calculator result | Pass | Transferred a stock TI-BASIC program over Mac USB and launched it via the calculator's program menu. The screen showed the integral, exact answer, and work on separate rows. The Direct USB launch acknowledgement alone did not produce a visible result. |
+| Live camera math sample | Retake | Captured a live JPEG from the XIAO. The close-up of a screen was blurred, with several text lines visible. It was excluded from the math vision test. |
+| Phone-originated prompt | Pending | Verified the bridge page locally and confirmed it rejects unauthenticated submissions. A fresh QR code enables a separate attempt originating from the phone. |
+
+The display test used the stock home screen and required no calculator app installation.
+
+![Physical TI-84 screen showing the formatted integral](assets/ce-formatted-integral.png)
+
+Texas Instruments lists [OS 5.8.5 for the TI-84 Plus CE Python](https://education.ti.com/en/software/search/ti-84-plus-ce-python). The bench tests used the installed 5.6.0.0020. TI [documents removal of ASM starting at 5.6 and no downgrade after updating](https://education.ti.com/en/software/details/en/4505D98069044C2099171B3BEC63E5B3/TI-84_Plus_CE_Python_OS).
+
+## Improvements to verify next
+
+1. Run a request from the phone itself, then test a camera capture through the Gateway to the calculator. The camera and text display have passed independently.
+2. Make the temporary Mac bridge reproducible. Separate the full phone response from the short calculator view, bound the USB queue, verify the calculator is on the home screen before sending keys, and add cancellation. The bench renderer only supports short alphabetic text and spaces.
+3. Before soldering, test a reversible standalone transport. For calculator-side input, [TI's micro:bit accessory pattern](https://education.ti.com/en/product-resources/tello-drone) is a candidate for a serial echo test on this exact OS and cable. For phone-driven display only, separately evaluate an [ESP32-S3 USB host](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/usb_host.html) with suitable VBUS power to replace the Mac's role.
+
+## Next bench session
+
+1. With the stock calculator and XIAO on the Mac, take a sharply focused photo of one printed equation under good light. Check the frame for legible signs and exponents before sending it to Gateway.
+2. On paper or as isolated images, run a quadratic, derivative, and definite integral through DeepSeek V4.1 Flash 1017. Check exact transcription and answers, then verify the calculator shows separate problem, answer, and steps sections. The web-sourced derivative and integral are known-good controls.
+3. Bench-test the external OTG adapter on the calculator and verify the standalone transport before soldering. Measure idle and active draw when the hardware path is stable.
+4. Run the phone hotspot end-to-end test last.
+
+See [the reproducible Mac bench workflow](../tools/ce-bench/README.md) and the [external adapter schematic](TI-84-XIAO-OTG.drawio).

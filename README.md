@@ -19,6 +19,9 @@ Transfer `calculator-ce/bin/TIAICE.8xp` and the compatible CE runtime libraries
 environment that supports native CE programs. Transfer success alone does not
 verify native program launch.
 
+For the stock-OS Mac USB demo, see the [bench workflow](tools/ce-bench/README.md)
+and the [verified results and next run order](docs/CE-BENCH-LOG.md).
+
 For the first bench test, use the calculator's mini-USB OTG host port and a USB
 data cable to the XIAO. Verify VBUS and the calculator's power budget before
 running Wi-Fi and the camera from the calculator's port. Test USB, then text and

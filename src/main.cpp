@@ -81,6 +81,14 @@ void handleCeCommand(const String &command);
 
 void handleUsbCameraCommand(const String &command) {
 #ifdef TIAI_CE_USB
+    // Stock TI-84 Plus CE Python can communicate with a TI-Innovator-style
+    // peripheral from TI-BASIC using Send()/Get().  Keep this first probe
+    // deliberately small: it lets us test the calculator's USB path without
+    // pretending that the complete proprietary Hub transport is implemented.
+    if (command == "BEGIN") {
+        Serial.println("READY");
+        return;
+    }
     if (command.startsWith("TIAI ")) {
         handleCeCommand(command.substring(5));
         return;

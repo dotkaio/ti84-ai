@@ -1,0 +1,10 @@
+{
+  "name": "ti84-ce-bench",
+  "private": true,
+  "description": "Temporary Mac USB and Vercel AI Gateway bench tools",
+  "dependencies": {
+    "qrcode": "1.5.4",
+    "ticalc-usb": "1.1.2",
+    "usb": "3.3.1"
+  }
+}

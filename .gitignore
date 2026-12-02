@@ -4,6 +4,8 @@
 .claude/
 /calculator-ce/bin/
 /calculator-ce/obj/
+/tools/ce-bench/node_modules/
+/tools/ce-bench/phone-screen.bmp
 
 # Editor settings
 .vscode/

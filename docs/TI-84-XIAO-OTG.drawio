@@ -1,0 +1,38 @@
+<mxfile host="app.diagrams.net">
+  <diagram name="External adapter" id="ti84-xiao-otg">
+    <mxGraphModel grid="0" page="1" pageWidth="930" pageHeight="650" background="#FFFFFF">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="title" value="TI-84 ↔ XIAO USB host adapter" style="text;html=0;align=left;fontSize=30;fontStyle=1;fontColor=#11243B;" vertex="1" parent="1"><mxGeometry x="40" y="26" width="815" height="42" as="geometry"/></mxCell>
+        <mxCell id="subtitle" value="External bench wiring • TI-84 Plus CE Python to XIAO ESP32S3 Sense" style="text;html=0;align=left;fontSize=16;fontColor=#40546B;" vertex="1" parent="1"><mxGeometry x="40" y="73" width="815" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini" value="" style="rounded=1;arcSize=12;fillColor=#EAF3FF;strokeColor=#6385AE;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="40" y="125" width="270" height="295" as="geometry"/></mxCell>
+        <mxCell id="typea" value="" style="rounded=1;arcSize=12;fillColor=#F4F6F8;strokeColor=#64748B;strokeWidth=2;" vertex="1" parent="1"><mxGeometry x="585" y="125" width="270" height="295" as="geometry"/></mxCell>
+        <mxCell id="mini-title" value="Mini-A male plug" style="text;align=left;fontSize=20;fontStyle=1;fontColor=#11243B;" vertex="1" parent="1"><mxGeometry x="59" y="138" width="233" height="29" as="geometry"/></mxCell>
+        <mxCell id="mini-subtitle" value="Calculator end · USB host" style="text;align=left;fontSize=14;fontColor=#40546B;" vertex="1" parent="1"><mxGeometry x="59" y="168" width="233" height="20" as="geometry"/></mxCell>
+        <mxCell id="usb-title" value="USB-A female breakout" style="text;align=left;fontSize=20;fontStyle=1;fontColor=#11243B;" vertex="1" parent="1"><mxGeometry x="604" y="138" width="235" height="29" as="geometry"/></mxCell>
+        <mxCell id="usb-subtitle" value="Socket for the XIAO data cable" style="text;align=left;fontSize=14;fontColor=#40546B;" vertex="1" parent="1"><mxGeometry x="604" y="168" width="232" height="20" as="geometry"/></mxCell>
+        <mxCell id="wire-vbus" style="endArrow=none;startArrow=none;strokeColor=#B42318;strokeWidth=3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="310" y="220" as="sourcePoint"/><mxPoint x="585" y="220" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="wire-dminus" style="endArrow=none;startArrow=none;strokeColor=#1C58A1;strokeWidth=3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="310" y="264" as="sourcePoint"/><mxPoint x="585" y="264" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="wire-dplus" style="endArrow=none;startArrow=none;strokeColor=#146B4A;strokeWidth=3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="310" y="308" as="sourcePoint"/><mxPoint x="585" y="308" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="wire-ground" style="endArrow=none;startArrow=none;strokeColor=#243345;strokeWidth=3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="310" y="352" as="sourcePoint"/><mxPoint x="585" y="352" as="targetPoint"/></mxGeometry></mxCell>
+        <mxCell id="wire-id" style="endArrow=none;startArrow=none;strokeColor=#243345;strokeWidth=3;" edge="1" parent="1"><mxGeometry relative="1" as="geometry"><mxPoint x="310" y="396" as="sourcePoint"/><mxPoint x="407" y="352" as="targetPoint"/><Array as="points"><mxPoint x="407" y="396"/></Array></mxGeometry></mxCell>
+        <mxCell id="junction" value="" style="ellipse;fillColor=#243345;strokeColor=none;" vertex="1" parent="1"><mxGeometry x="402" y="347" width="10" height="10" as="geometry"/></mxCell>
+        <mxCell id="jumper-label" value="ID–GND jumper" style="text;align=left;fontStyle=1;fontSize=14;fontColor=#243345;" vertex="1" parent="1"><mxGeometry x="421" y="383" width="155" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini-vbus" value="1  VBUS" style="text;align=right;fontStyle=1;fontSize=16;fontColor=#B42318;" vertex="1" parent="1"><mxGeometry x="162" y="207" width="132" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini-dminus" value="2  D−" style="text;align=right;fontStyle=1;fontSize=16;fontColor=#1C58A1;" vertex="1" parent="1"><mxGeometry x="162" y="251" width="132" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini-dplus" value="3  D+" style="text;align=right;fontStyle=1;fontSize=16;fontColor=#146B4A;" vertex="1" parent="1"><mxGeometry x="162" y="295" width="132" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini-ground" value="5  GND" style="text;align=right;fontStyle=1;fontSize=16;fontColor=#243345;" vertex="1" parent="1"><mxGeometry x="162" y="339" width="132" height="26" as="geometry"/></mxCell>
+        <mxCell id="mini-id" value="4  ID" style="text;align=right;fontStyle=1;fontSize=16;fontColor=#243345;" vertex="1" parent="1"><mxGeometry x="162" y="383" width="132" height="26" as="geometry"/></mxCell>
+        <mxCell id="usb-vbus" value="1  VBUS" style="text;align=left;fontStyle=1;fontSize=16;fontColor=#B42318;" vertex="1" parent="1"><mxGeometry x="600" y="207" width="133" height="26" as="geometry"/></mxCell>
+        <mxCell id="usb-dminus" value="2  D−" style="text;align=left;fontStyle=1;fontSize=16;fontColor=#1C58A1;" vertex="1" parent="1"><mxGeometry x="600" y="251" width="133" height="26" as="geometry"/></mxCell>
+        <mxCell id="usb-dplus" value="3  D+" style="text;align=left;fontStyle=1;fontSize=16;fontColor=#146B4A;" vertex="1" parent="1"><mxGeometry x="600" y="295" width="133" height="26" as="geometry"/></mxCell>
+        <mxCell id="usb-ground" value="4  GND" style="text;align=left;fontStyle=1;fontSize=16;fontColor=#243345;" vertex="1" parent="1"><mxGeometry x="600" y="339" width="133" height="26" as="geometry"/></mxCell>
+        <mxCell id="onward" value="From the USB-A socket, use a USB-A to USB-C data cable to the XIAO." style="rounded=1;arcSize=16;fillColor=#EAF7EF;strokeColor=#739B83;align=left;spacingLeft=15;fontSize=16;fontColor=#123A26;" vertex="1" parent="1"><mxGeometry x="40" y="445" width="815" height="53" as="geometry"/></mxCell>
+        <mxCell id="check-box" value="" style="rounded=1;arcSize=12;fillColor=#FFF6DE;strokeColor=#BD923F;" vertex="1" parent="1"><mxGeometry x="40" y="516" width="815" height="104" as="geometry"/></mxCell>
+        <mxCell id="check-title" value="Before connecting either device" style="text;align=left;fontColor=#543504;fontStyle=1;fontSize=17;" vertex="1" parent="1"><mxGeometry x="57" y="525" width="778" height="23" as="geometry"/></mxCell>
+        <mxCell id="check-text" value="Use your connector’s datasheet to locate the pads. This drawing shows electrical connections.&#xa;Check continuity on each line and the ID–GND jumper. Verify VBUS and GND are isolated.&#xa;Passing these checks prepares the adapter for the calculator handshake test." style="text;align=left;verticalAlign=middle;fontColor=#543504;fontSize=15;spacingTop=0;" vertex="1" parent="1"><mxGeometry x="57" y="550" width="778" height="59" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
