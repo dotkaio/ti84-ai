@@ -3,6 +3,7 @@ const { randomBytes } = require('node:crypto');
 const { withCalculator, display, captureScreen } = require('./calculator.cjs');
 const { writeFileSync } = require('node:fs');
 const { join } = require('node:path');
+const { appendHistory } = require('./ai84-history.cjs');
 const QRCode = require('qrcode');
 
 const model = 'deepseek/deepseek-v4.1-flash-1017';
@@ -87,6 +88,13 @@ async function run(prompt, response) {
     await calculator.pressKey(5);
     writeFileSync(join(__dirname, 'phone-screen.bmp'), await captureScreen(calculator));
     console.log('Phone stream delivered and display captured, length ' + text.length);
+    try {
+      await appendHistory(prompt, text);
+    } catch (error) {
+      console.warn('The calculator received the answer, but saving AI84 history failed:', error.message);
+      response.end('\n\nShown on the TI-84. History could not be saved.');
+      return;
+    }
     response.end('\n\nShown on the TI-84.');
   });
 }

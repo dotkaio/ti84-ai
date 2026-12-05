@@ -31,3 +31,15 @@ node tools/ce-bench/calculator.cjs /tmp/ti84-screen.bmp
 ```
 
 The `phone.cjs` prototype demonstrates a separate one-shot LAN request. It takes the Mac's local IP and a destination for its temporary pairing QR code. It expects the TI-84 to be on an idle home screen. It sends a short alphabetic preview through USB key events and keeps the Gateway key on the Mac. The request itself was verified from the Mac. A request originating on the phone is a separate check.
+
+## AI84 keyboard shortcut on the USB bench
+
+From this directory on the Mac, run `bash ai84-bench.sh`. The stock calculator and Mac remain connected over USB. From the idle home screen press CLEAR, type `84.84`, then press ENTER. The foreground bridge checks the screen against reference captures from this CE in NORMAL FLOAT AUTO REAL RADIAN MP, selects AI84 and verifies the pending program name before execution. Keep the stock display settings and AI84 first in EXEC. Stop the bridge with Ctrl-C. It examines USB screen frames locally while active.
+
+The bridge refreshes its two programs AI84 and AIKEY on the first recognized shortcut. Within AI84, use physical ↑/↓ to select, ENTER to open, and CLEAR to return. To launch without the Mac, open AIKEY from PRGM → TI-Basic → EXEC, then press LEFT, RIGHT, ENTER in sequence. The keypad-only launcher must already be running. The stock home-screen arithmetic shortcut sets Ans to 84.84.
+
+Chat history lets you select an exchange and page through its question and answer. History on the calculator is a snapshot. The Mac keeps up to 50 completed exchanges locally in ~/Library/Application Support/AI84/history.json. Restart the bridge and use the home shortcut to load a fresh snapshot after using the phone bench. Older sessions without recorded questions and answers are unavailable.
+
+In linked mode, Ask confirms use of the stock Str9 variable before accepting your question. The bridge uses the XIAO's existing serial firmware for supported actions and places the response in AIMSG on the stock calculator. Open AIMSG from PRGM → TI-Basic → EXEC after a request, then press CLEAR to return to AI84. AI84, AIKEY and AIMSG are reserved for this bench. Camera and Wi-Fi actions need a connected XIAO. Asking about a saved photo uses the configured Mac Gateway account to solve printed math. Forget WiFi reports that the current firmware lacks that operation. The offline build provides the menu and any embedded history.
+
+For a fresh offline build: `uv run --no-project --with tivars python build_ai84.py --out /tmp/ai84-offline`. Add `--history path/to/history.json` for previously recorded exchanges. Transfer each generated .8xp using transfer-result.cjs while the calculator is idle. The first build caches the tivars dependency needed by the foreground bench.

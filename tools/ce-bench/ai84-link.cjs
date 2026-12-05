@@ -1,0 +1,135 @@
+'use strict';
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const { readString } = require('./ai84-read-string.cjs');
+const { readHistory, appendHistory } = require('./ai84-history.cjs');
+const { dispatch } = require('./ai84-dispatch.cjs');
+const run = promisify(execFile);
+
+const WIDTH = 320, ROW_HEIGHT = 20, COL_WIDTH = 12, FIRST_ROW = 30;
+const ACTIONS = {1:'ask', 3:'take-photo', 4:'ask-photo', 5:'setup', 6:'forget', 7:'status'};
+function validate(bmp) {
+  if (bmp.length !== 54+320*240*3 || bmp.toString('ascii',0,2) !== 'BM' ||
+      bmp.readUInt32LE(10)!==54 || bmp.readInt32LE(18)!==320 || bmp.readInt32LE(22)!==-240 ||
+      bmp.readUInt16LE(28)!==24) throw Error('Expected an original 320 by 240 TI USB capture.');
+}
+
+// Quantize to ink/paper; keep absolute columns within the row. Normalize the
+// baseline only, since home-entry and BASIC Output can differ vertically.
+function inkRow(bmp, row) {
+  const out = Buffer.alloc(ROW_HEIGHT*WIDTH);
+  let ymin = ROW_HEIGHT, ymax = -1;
+  for (let y=0; y<ROW_HEIGHT; ++y) for (let x=0; x<WIDTH; ++x) {
+    const idx = 54 + ((FIRST_ROW + ROW_HEIGHT*(row-1) + y)*WIDTH+x)*3;
+    if (bmp[idx]+bmp[idx+1]+bmp[idx+2] < 200) {
+      out[y*WIDTH+x] = 1; ymin = Math.min(ymin,y); ymax = Math.max(ymax,y);
+    }
+  }
+  return out.subarray(ymin*WIDTH,(ymax+1)*WIDTH);
+}
+function templates(marker, request) {
+  validate(marker);
+  const text = inkRow(marker,1), height = text.length/WIDTH;
+  if (height < 4 || height > 19) throw Error('Invalid 84.84 reference font.');
+  const triple = Buffer.alloc(text.length), digits = {};
+  for (const col of Object.keys(ACTIONS)) digits[col] = Buffer.alloc(text.length);
+  for (let y=0; y<height; ++y) {
+    const row = text.subarray(y*WIDTH,(y+1)*WIDTH);
+    if (row.subarray(5*COL_WIDTH).includes(1)) throw Error('Reference row must contain only 84.84.');
+    for (let n=0; n<3; ++n) row.copy(triple,y*WIDTH+5*COL_WIDTH*n,0,5*COL_WIDTH);
+    for (const col of Object.keys(ACTIONS)) row.copy(digits[col],y*WIDTH+(col-1)*COL_WIDTH,0,COL_WIDTH);
+  }
+  if (request) {
+    validate(request);
+    const markerRow = inkRow(request,6), digitRow = inkRow(request,7);
+    const requestHeight = markerRow.length / WIDTH;
+    const wifiColumn = 5; // Calibrated from the verified physical WiFi setup request.
+    if (requestHeight < height || requestHeight > height + 2 ||
+        !markerRow.subarray(0,triple.length).equals(triple) ||
+        !digitRow.subarray(0,digits[wifiColumn].length).equals(digits[wifiColumn]) ||
+        digitRow.length !== markerRow.length) throw Error('Invalid physical request reference.');
+    for (const col of Object.keys(ACTIONS)) {
+      digits[col] = Buffer.alloc(digitRow.length);
+      for (let y=0;y<requestHeight;++y) digitRow.copy(digits[col], y*WIDTH+(col-1)*COL_WIDTH,
+        y*WIDTH+(wifiColumn-1)*COL_WIDTH, y*WIDTH+wifiColumn*COL_WIDTH);
+    }
+    return { triple:markerRow,digits,title:inkRow(request,1) };
+  }
+  return { triple,digits };
+}
+function actionFor(bmp, refs) {
+  validate(bmp);
+  if (!inkRow(bmp,6).equals(refs.triple)) return;
+  if (refs.title && !inkRow(bmp,1).equals(refs.title)) return;
+  const row = inkRow(bmp,7);
+  for (const [col,glyph] of Object.entries(refs.digits)) if (row.equals(glyph)) return ACTIONS[col];
+}
+const uvArgs = ['run','--offline','--no-project','--with','tivars','python'];
+async function decode(tokens) {
+  const script = 'from tivars import TIString; import sys; print(TIString(data=bytes.fromhex(sys.argv[1])).string()[1:-1],end="")';
+  const { stdout } = await run('uv',[...uvArgs,'-c',script,tokens.toString('hex')],{timeout:15000});
+  return stdout;
+}
+async function sendProgram(calc, file, expectedName, benchDir) {
+  const {tifiles} = require(require.resolve('ticalc-usb',{paths:[benchDir]}));
+  const parsed=tifiles.parseFile(new Uint8Array(await fsp.readFile(file)));
+  if (!tifiles.isValid(parsed) || parsed.entries.length !== 1 || parsed.entries[0].type !== 5 ||
+      parsed.entries[0].name !== expectedName || !calc.canReceive(parsed)) throw Error('Invalid AI84 program transfer.');
+  await calc.sendFile(parsed);
+}
+async function publish(calc, benchDir, text, updateMenu) {
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(),'ai84-response-'));
+  try {
+    const reply = path.join(dir,'response.txt'), history = path.join(dir,'history.json'), out = path.join(dir,'out');
+    await fsp.writeFile(reply,text,{mode:0o600});
+    let entries = updateMenu ? await readHistory() : [];
+    for (;;) {
+      await fsp.writeFile(history,JSON.stringify(entries),{mode:0o600});
+      try {
+        await run('uv',[...uvArgs,path.join(benchDir,'build_ai84.py'),'--linked','--out',out,
+                        '--history',history,'--response',reply],{cwd:benchDir,timeout:30000});
+        break;
+      } catch (e) {
+        if (!entries.length || !/60000-byte build limit|more screens than the calculator supports/.test(e.stderr || '')) throw e;
+        entries = entries.slice(1); // Only limit the calculator snapshot; the Mac keeps history.
+      }
+    }
+    // The foreground bench session owns these two names on the provisioned calculator.
+    // Other installed calculator programs are never transferred here.
+    await sendProgram(calc,path.join(out,'AIMSG.8xp'),'AIMSG',benchDir);
+    if (updateMenu) await sendProgram(calc,path.join(out,'AI84.8xp'),'AI84',benchDir);
+    console.log('AI84 response ready. On TI: PRGM > TI-Basic > EXEC > AIMSG > ENTER.');
+  } finally { await fsp.rm(dir,{recursive:true,force:true}); }
+}
+function createLinkHandler(benchDir) {
+  const refsDir = path.join(benchDir,'ai84-refs');
+  const headerFile = path.join(refsDir,'request.bmp');
+  const request = fs.existsSync(headerFile) ? fs.readFileSync(headerFile) : undefined;
+  const refs = templates(fs.readFileSync(path.join(refsDir,'marker.bmp')), request);
+  if (request && actionFor(request,refs)!=='setup') throw Error('Request reference lacks the AI84 handoff signature.');
+  return async function handle(calc,bmp) {
+    const action = actionFor(bmp,refs);
+    if (!action) return false;
+    let prompt = '', message, updated = false;
+    try {
+      if (action==='ask') prompt = await decode(await readString(calc));
+      message = await dispatch(action,prompt,{bench:benchDir});
+      if (!message) throw Error('The accessory returned an empty response.');
+      if (action==='ask' || (action==='ask-photo' && !/^(Take a photo first|Set the bench Gateway key|Saved photo supports)/.test(message))) {
+        await appendHistory(action==='ask' ? prompt : 'Solve my saved photo',message);
+        updated = true;
+      }
+    } catch (error) {
+      // Keep the physical display readable and avoid copying command-line context.
+      const first = String(error.message || error).split('\n')[0];
+      message = first.startsWith('Command failed:') ? 'Bench command failed. Check the Mac connection and retry.' : first;
+    }
+    await publish(calc,benchDir,message,updated);
+    return true;
+  };
+}
+module.exports={createLinkHandler,templates,actionFor};
