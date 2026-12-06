@@ -32,7 +32,7 @@ export function AccessFrame({ title, detail, children }: { title: string; detail
         <h1>{title}</h1><p className="cust-description">{detail}</p>
         <div className="cust-form-content">{children}</div>
       </div>
-      <figure className="cust-product-image"><img src="/assets/screens/menu-device.webp" alt="CalculatorGPT prototype with the main menu displayed" /><figcaption>CalculatorGPT <span>·</span> TI-84 Plus CE Python</figcaption></figure>
+      <figure className="cust-product-image"><img src="/assets/screens/menu-device.webp" alt="CalculatorGPT showing its main menu" /><figcaption>CalculatorGPT <span>·</span> TI-84 Plus CE Python</figcaption></figure>
     </section>
   </main>;
 }
