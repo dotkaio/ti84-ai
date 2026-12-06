@@ -2,10 +2,31 @@
 
 import { useRef, useState } from "react";
 
-const photos = [
-  { id: "full", label: "Full view", alt: "CalculatorGPT concept render with a black case and teal graph on the display" },
-  { id: "display", label: "Display", alt: "Close-up of the display on the CalculatorGPT concept render" },
-  { id: "camera", label: "Camera", alt: "Close-up of the proposed camera position on CalculatorGPT" },
+const screens = [
+  {
+    id: "menu", label: "Main menu", title: "Choose a task",
+    source: "Calculator capture",
+    detail: "The prototype’s AI84 menu has seven actions. Move the cursor with the arrow keys and press ENTER to choose.",
+    alt: "AI84 main menu with Ask a question selected, followed by Chat history, Take photo, Ask about photo, WiFi setup, Forget WiFi and Link status.",
+  },
+  {
+    id: "prompt", label: "Ask a question", title: "Type a question",
+    source: "Interface mockup",
+    detail: "In Mac USB mode, choosing Ask a question opens the calculator’s text prompt. The Mac relays the request.",
+    alt: "Empty QUESTION? prompt on the calculator with a text cursor ready for input.",
+  },
+  {
+    id: "integral", label: "Worked integral", title: "Read a worked integral",
+    source: "Calculator capture",
+    detail: "The Mac sent a worked integral from a sample equation image over USB. The physical calculator displayed the exact answer, −3/2.",
+    alt: "Physical TI-84 screen showing the integral of x squared minus 3x from −1 to 2, the answer −3/2, and F(2) minus F(−1).",
+  },
+  {
+    id: "history", label: "Chat history", title: "Revisit a saved answer",
+    source: "Example conversation",
+    detail: "The history viewer pages through saved questions and answers on the calculator. This mockup uses a sample exchange.",
+    alt: "Chat history example displaying the question What is 6 times 7?, the answer 42, and the page navigation keys.",
+  },
 ];
 
 const hardware = [
@@ -39,22 +60,35 @@ function Brand() {
   return <a className="brand" href="#overview" aria-label="CalculatorGPT home"><span className="brand-icon"><Lens size={21}/></span><span>CalculatorGPT</span></a>;
 }
 
-function Photo({ at }) {
-  const item = photos[at];
-  return <span className={`photo photo-${item.id}`}><img src={at === 0 ? "/assets/hero.webp" : "/assets/detail.webp"} alt={item.alt} draggable="false" /></span>;
+function ScreenPicker({ active, onSelect }) {
+  return <div className="gallery-tabs" role="group" aria-label="Calculator screens">
+    {screens.map((screen) => <button key={screen.id} type="button" aria-pressed={active === screen.id} onClick={() => onSelect(screen)}>
+      <img className="screen-thumb" src={`/assets/screens/${screen.id}.png`} alt="" width={32} height={24} />
+      {screen.label}
+    </button>)}
+  </div>;
 }
 
 function Gallery() {
-  const [at, setAt] = useState(0);
+  const [screen, setScreen] = useState(screens[0]);
   const modal = useRef(null);
-  function thumbs() {
-    return <div className="gallery-tabs" role="group" aria-label="Product views">{photos.map((photo, i) => <button key={photo.id} type="button" aria-pressed={i === at} onClick={() => setAt(i)}><span className="thumbnail" aria-hidden="true"><Photo at={i}/></span>{photo.label}</button>)}</div>;
-  }
   return <div className="gallery">
-    <div className="stage"><Photo at={at}/><span className="caption">Concept render</span><button className="image-action" type="button" onClick={() => modal.current?.showModal()} aria-label="Enlarge product view"><Lens kind="expand" size={18}/></button></div>
-    {thumbs()}
-    <dialog ref={modal} className="image-dialog" aria-label="CalculatorGPT product gallery" onClick={e => { if (e.target === e.currentTarget) modal.current?.close(); }}>
-      <div className="stage"><Photo at={at}/><span className="caption">Concept render</span><button className="image-action" type="button" aria-label="Close gallery" onClick={() => modal.current?.close()}><Lens kind="close" /></button></div>{thumbs()}
+    <div className="stage">
+      <img className="device-image" src={`/assets/screens/${screen.id}-device.webp`} alt={`CalculatorGPT mockup. ${screen.alt}`} />
+      <span className="caption">Device mockup</span>
+      <button className="image-action" type="button" onClick={() => modal.current?.showModal()}><Lens kind="expand" size={16} />Read screen</button>
+    </div>
+    <ScreenPicker active={screen.id} onSelect={setScreen} />
+    <p className="gallery-note" aria-live="polite">{screen.detail}</p>
+    <dialog ref={modal} className="image-dialog" aria-labelledby="screen-title" onClick={event => { if (event.target === event.currentTarget) modal.current?.close(); }}>
+      <div className="screen-reader-view">
+        <div className="screen-heading"><div><p className="screen-source">{screen.source}</p><h2 id="screen-title">{screen.title}</h2></div>
+          <button type="button" className="round" aria-label="Close screen view" onClick={() => modal.current?.close()}><Lens kind="close" /></button>
+        </div>
+        <div className="lcd-frame"><img src={`/assets/screens/${screen.id}.png`} width={320} height={240} alt={screen.alt} /></div>
+        <ScreenPicker active={screen.id} onSelect={setScreen} />
+        <p className="gallery-note" aria-live="polite">{screen.detail}</p>
+      </div>
     </dialog>
   </div>;
 }
