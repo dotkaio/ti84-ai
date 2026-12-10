@@ -73,3 +73,20 @@ test('only a cleared entry or typed shortcut prefix arms the built-in template',
     return frames[count++];
   }, async () => {});
 });
+
+test('a new camera request is serviced immediately after a completed viewer', async () => {
+  const opening = ref('camera-opening');
+  assert.equal(homeOptions().identify(opening), 'take-photo');
+  const unrelated = Buffer.from(opening);
+  unrelated.fill(255, 54 + 70 * 960, 54 + 90 * 960);
+  assert.equal(homeOptions().identify(unrelated), undefined);
+  let serviced = 0;
+  const finished = new Error('finished');
+  await assert.rejects(watch({menuOnly:true, identify:homeOptions().identify}, async job => {
+    if (job.kind === 'capture') return opening;
+    assert.equal(job.kind, 'service');
+    serviced++;
+    return 'camera-finished';
+  }, async () => { if (serviced === 2) throw finished; }), finished);
+  assert.equal(serviced, 2);
+});

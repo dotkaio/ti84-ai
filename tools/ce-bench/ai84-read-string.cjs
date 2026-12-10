@@ -51,12 +51,16 @@ async function readVariable(calculator, variableName, type) {
   ]});
   const header = await receive(protocol, 0x000A);
   const contents = await receive(protocol, 0x000D);
-  if (header.length < 9 || header[0] !== 0 || header[1] !== name.length ||
-      !header.subarray(2, 2 + name.length).equals(name) || header[2 + name.length] !== 0) {
+  const returned = header.subarray(2, 2 + header[1]);
+  // Some CE replies identify Pic1..Pic0 with the two-byte TI picture token.
+  const samePicture = type === 7 && returned.length === 2 && returned[0] === 0x60 &&
+    returned[1] <= 9 && variableName === 'Pic' + ((returned[1] + 1) % 10);
+  if (header.length < 9 || header[0] !== 0 || header[2 + header[1]] !== 0 ||
+      (!returned.equals(name) && !samePicture)) {
     throw new Error('Calculator returned a different variable');
   }
   if (contents.length < 2 || contents.readUInt16LE(0) !== contents.length - 2) {
-    throw new Error('Invalid TI string length');
+    throw new Error('Invalid TI variable length');
   }
   return contents;
 }

@@ -176,9 +176,13 @@ async function watch(options, run = runJob, pause = delay) {
       if (action !== heldAction && action) {
         // A fresh worker revalidates this exact request before dispatching.
         // Failure of any mutating job is terminal, since its outcome can be uncertain.
-        await run({ kind: 'service', bench, signature: signature(bmp) });
+        const outcome = await run({ kind: 'service', bench, signature: signature(bmp) });
+        // A finished viewer consumed the opening request. The user may already
+        // have selected Take Picture again before the next USB sample.
+        heldAction = outcome === 'camera-finished' ? undefined : action;
+      } else {
+        heldAction = action;
       }
-      heldAction = action;
     }
     initialCapture = false;
     firstFrame = false;

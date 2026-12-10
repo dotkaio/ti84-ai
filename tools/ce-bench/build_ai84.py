@@ -68,6 +68,11 @@ def handoff(ui, index, label, back):
                       "Lbl " + confirmed, 'Input "QUESTION? ",Str9'])
     # Keep the OS completion message below the two machine-readable rows.
     advance = 'Disp ' + ','.join(['" "'] * 8)
+    if index == 2:
+        # TI-OS returns to the home prompt while the Mac prepares the first image.
+        # Keep the idle cursor below the two rows used by the camera relay.
+        return [*lines, advance, 'Output(1,1,"Camera")',
+                'Output(3,1,"Opening viewfinder...")', "Stop"]
     lines.extend(['ClrHome', advance, 'Output(1,1,"AI84 LINK REQUEST")',
                   f'Output(2,1,"{CHOICES[index]}")', 'Output(4,1,"Waiting for Mac USB bench")',
                   'Output(5,1,"Open AIMSG for the reply")',

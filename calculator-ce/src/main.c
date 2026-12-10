@@ -11,7 +11,9 @@ enum { PromptLimit = 240, ResponseWidth = 16, ResponseRows = 5 };
 static srl_device_t serial;
 static usb_device_t pendingDevice;
 static uint8_t serialBuffer[512];
-static bool connected;
+static bool connected, discardingCamera;
+static clock_t cleanupStarted;
+static void serviceCameraCleanup(void);
 static char response[ResponseWidth * ResponseRows + 1];
 static const char *status = "Connect XIAO with a USB OTG cable";
 
@@ -26,6 +28,7 @@ static usb_error_t usbEvent(usb_event_t event, void *data, usb_callback_data_t *
         if (data == pendingDevice) pendingDevice = NULL;
         if (connected && data == serial.dev) {
             connected = false;
+            discardingCamera = false;
             srl_Close(&serial);
             status = "USB disconnected";
         }
@@ -35,6 +38,7 @@ static usb_error_t usbEvent(usb_event_t event, void *data, usb_callback_data_t *
 
 static void serviceUsb(void) {
     usb_HandleEvents();
+    serviceCameraCleanup();
     if (!pendingDevice) return;
     usb_device_t device = pendingDevice;
     pendingDevice = NULL;
@@ -49,14 +53,14 @@ static void serviceUsb(void) {
         }
     }
     usb_UnrefDevice(device);
-    status = connected ? "USB attached. Select Connect Wi-Fi." : "Could not open XIAO USB";
+    status = connected ? "XIAO connected over USB" : "Could not open XIAO USB";
 }
 
 static bool exchange(const char *command, unsigned seconds) {
     char request[PromptLimit + 16];
     char line[sizeof response + 7];
     static const char prefix[] = "TIAI/1 ";
-    const int length = snprintf(request, sizeof request, "TIAI %s\n", command);
+    const int length = snprintf(request, sizeof request, "\nTIAI %s\n", command);
     size_t sent = 0, used = 0;
     bool overflow = false;
     response[0] = '\0';
@@ -116,8 +120,15 @@ static void drawMenu(uint8_t selected) {
     drawFrame("TI-84 AI", "UP/DOWN  ENTER select  CLEAR exit");
     printLine(status, 42);
     for (uint8_t i = 0; i < menuCount; ++i) {
-        if (i == selected) gfx_PrintStringXY(">", 12, 68 + i * 18);
-        gfx_PrintStringXY(menu[i], 26, 68 + i * 18);
+        const int y = 62 + i * 21;
+        const bool active = i == selected;
+        if (active) {
+            gfx_SetColor(0);
+            gfx_FillRectangle(8, y, 304, 19);
+        }
+        gfx_SetTextFGColor(active ? 255 : 0);
+        gfx_SetTextBGColor(active ? 0 : 255);
+        gfx_PrintStringXY(menu[i], 16, y + 5);
     }
 }
 
@@ -193,88 +204,133 @@ static void showResponse(bool canScroll) {
     }
 }
 
-enum { CameraTimeoutSeconds = 10 };
+enum { CameraTimeoutSeconds = 10, CameraStartupSeconds = 12, CameraCleanupSeconds = 12 };
 
-static bool cameraExpired(clock_t start) {
-    return (unsigned long)(clock() - start) >= CameraTimeoutSeconds * CLOCKS_PER_SEC;
-}
+typedef enum { HeaderPending, HeaderReady, HeaderError, HeaderInvalid } HeaderResult;
 
 typedef struct {
-    size_t remaining;
-    clock_t start;
-    uint8_t previous, last, key;
-    bool failed;
-} CameraReader;
+    size_t sent, used, remaining;
+    char line[48];
+    bool overflow, hasLength;
+} CameraTransfer;
 
-static unsigned char readCamera(uint8_t *out, uint8_t wanted, uint8_t *actual, void *context) {
-    CameraReader *reader = context;
-    size_t target = wanted < reader->remaining ? wanted : reader->remaining;
-    *actual = 0;
-    while (*actual < target) {
-        serviceUsb();
-        if (!connected || cameraExpired(reader->start)) {
-            reader->failed = true;
-            return PJPG_STREAM_READ_ERROR;
-        }
-        uint8_t key = os_GetCSC();
-        if (key == sk_Clear || (!reader->key && key == sk_Enter)) reader->key = key;
-        int count = srl_Read(&serial, out + *actual, target - *actual);
-        if (count < 0) {
-            reader->failed = true;
-            return PJPG_STREAM_READ_ERROR;
-        }
-        for (int i = 0; i < count; ++i) {
-            reader->previous = reader->last;
-            reader->last = out[*actual + i];
-        }
-        *actual += count;
-        reader->remaining -= count;
-    }
-    return 0;
+static CameraTransfer frame;
+
+typedef struct {
+    clock_t started;
+    unsigned limit;
+    bool visible, expired;
+    uint8_t key, previous, last;
+} CameraSession;
+
+static bool elapsed(clock_t start, unsigned seconds) {
+    return clock() - start >= seconds * CLOCKS_PER_SEC;
 }
 
-static bool cameraHeader(CameraReader *reader) {
-    static const char request[] = "TI84_CAMERA_CAPTURE\n";
+// Advance the ASCII header without consuming any bytes of the binary payload.
+static HeaderResult pollCameraHeader(void) {
+    static const char request[] = "\nTI84_CAMERA_CAPTURE\n";
     static const char prefix[] = "TI84_CAMERA_JPEG ";
-    size_t sent = 0, used = 0;
-    char line[48];
-    bool overflow = false;
-    while (connected && !cameraExpired(reader->start)) {
-        uint8_t key = os_GetCSC();
-        if (key == sk_Clear || (!reader->key && key == sk_Enter)) reader->key = key;
-        serviceUsb();
-        if (!connected) return false;
-        if (sent < sizeof request - 1) {
-            int count = srl_Write(&serial, request + sent, sizeof request - 1 - sent);
-            if (count < 0) return false;
-            sent += count;
-            continue;
-        }
+    if (frame.sent < sizeof request - 1) {
+        int written = srl_Write(&serial, request + frame.sent, sizeof request - 1 - frame.sent);
+        if (written < 0) return HeaderInvalid;
+        frame.sent += written;
+        return HeaderPending;
+    }
+    for (unsigned i = 0; i < sizeof frame.line; ++i) {
         char c;
         int count = srl_Read(&serial, &c, 1);
-        if (count < 0) return false;
-        if (!count || c == '\r') continue;
+        if (count < 0) return HeaderInvalid;
+        if (!count) break;
+        if (c == '\r') continue;
         if (c != '\n') {
-            if (used < sizeof line - 1) line[used++] = c;
-            else overflow = true;
+            if (frame.used < sizeof frame.line - 1) frame.line[frame.used++] = c;
+            else frame.overflow = true;
             continue;
         }
-        line[used] = 0;
-        if (!overflow && !strcmp(line, "TI84_CAMERA_ERROR")) return false;
-        if (!overflow && !strncmp(line, prefix, sizeof prefix - 1)) {
+        frame.line[frame.used] = 0;
+        if (!frame.overflow && !strcmp(frame.line, "TI84_CAMERA_ERROR")) return HeaderError;
+        if (!frame.overflow && !strncmp(frame.line, prefix, sizeof prefix - 1)) {
             unsigned long n = 0;
-            for (const char *p = line + sizeof prefix - 1; *p; ++p) {
-                if (*p < '0' || *p > '9') return false;
+            for (const char *p = frame.line + sizeof prefix - 1; *p; ++p) {
+                if (*p < '0' || *p > '9') return HeaderInvalid;
                 n = n * 10 + (*p - '0');
-                if (n > 2UL * 1024 * 1024) return false;
+                if (n > 2UL * 1024 * 1024) return HeaderInvalid;
             }
-            reader->remaining = n;
-            return n >= 4;
+            if (n < 4) return HeaderInvalid;
+            frame.hasLength = true;
+            frame.remaining = (size_t)n;
+            return HeaderReady;
         }
-        overflow = false;
-        used = 0;
+        frame.used = 0;
+        frame.overflow = false;
     }
-    return false;
+    return HeaderPending;
+}
+
+static void recoverCameraLink(void) {
+    discardingCamera = false;
+    if (!connected) return;
+    usb_device_t dev = usb_RefDevice(serial.dev);
+    connected = false;
+    srl_Close(&serial);
+    status = usb_ResetDevice(dev) == USB_SUCCESS ? "Reconnecting XIAO..." : "Reconnect XIAO USB";
+    usb_UnrefDevice(dev);
+}
+
+// Finish the abandoned response while the menu is already visible. This keeps
+// the next command aligned even if the keypress landed halfway through a JPEG.
+static void serviceCameraCleanup(void) {
+    if (!discardingCamera || !connected) return;
+    if (elapsed(cleanupStarted, CameraCleanupSeconds)) { recoverCameraLink(); return; }
+    if (!frame.hasLength) {
+        HeaderResult header = pollCameraHeader();
+        if (header == HeaderError) discardingCamera = false;
+        if (header == HeaderInvalid) recoverCameraLink();
+        if (header != HeaderReady) return;
+    }
+    uint8_t discard[128];
+    int count = srl_Read(&serial, discard, frame.remaining < sizeof discard ? frame.remaining : sizeof discard);
+    if (count < 0) { recoverCameraLink(); return; }
+    frame.remaining -= count;
+    if (!frame.remaining) discardingCamera = false;
+}
+
+static bool waitForCameraCleanup(void) {
+    if (discardingCamera) drawFrame("Camera", "Finishing transfer...   CLEAR back");
+    while (discardingCamera && connected) {
+        serviceUsb();
+        if (os_GetCSC() == sk_Clear) return false;
+    }
+    return connected;
+}
+
+static bool stopCamera(CameraSession *session) {
+    serviceUsb();
+    if (!connected) return true;
+    session->expired = elapsed(session->started, session->limit);
+    if (session->expired) return true;
+    uint8_t key = os_GetCSC();
+    if (key == sk_Clear || (session->visible && key == sk_Enter)) session->key = key;
+    return session->key != 0;
+}
+
+static unsigned char readCamera(uint8_t *out, uint8_t wanted, uint8_t *actual, void *context) {
+    CameraSession *session = context;
+    size_t target = wanted < frame.remaining ? wanted : frame.remaining;
+    *actual = 0;
+    while (*actual < target) {
+        if (stopCamera(session)) return PJPG_STREAM_READ_ERROR;
+        int count = srl_Read(&serial, out + *actual, target - *actual);
+        if (count < 0) return PJPG_STREAM_READ_ERROR;
+        for (int i = 0; i < count; ++i) {
+            session->previous = session->last;
+            session->last = out[*actual + i];
+        }
+        *actual += count;
+        frame.remaining -= count;
+    }
+    return 0;
 }
 
 static bool cameraPreview(void) {
@@ -290,55 +346,58 @@ static bool cameraPreview(void) {
     gfx_SetTextScale(1, 1);
     gfx_SetTextFGColor(255);
     gfx_SetTextBGColor(0);
-    gfx_PrintStringXY("Opening camera...", 94, 108);
-    gfx_PrintStringXY("CLEAR cancel", 12, 227);
-    const clock_t started = clock();
-    bool capture = false, error = false, displayed = false, unfinished = false;
-    while (connected && !cameraExpired(started)) {
-        CameraReader reader = {0};
-        reader.start = started;
-        if (!cameraHeader(&reader)) { unfinished = cameraExpired(started); error = !unfinished; break; }
-        bool decoded = view_decode(sprite.pixels, readCamera, &reader);
-        // Drain the JPEG before sending another serial command.
-        uint8_t discard[128], count;
-        while (reader.remaining && !reader.failed)
-            readCamera(discard, sizeof discard, &count, &reader);
-        if (!decoded || reader.failed || reader.previous != 0xff || reader.last != 0xd9) {
-            unfinished = reader.remaining > 0;
-            error = true;
+    gfx_PrintStringXY("Opening camera...", 102, 112);
+    gfx_PrintStringXY("CLEAR cancel", 8, 227);
+    CameraSession session = { .started = clock(), .limit = CameraStartupSeconds };
+    bool pending = false;
+    while (!stopCamera(&session)) {
+        memset(&frame, 0, sizeof frame);
+        pending = true;
+        HeaderResult header;
+        do {
+            header = pollCameraHeader();
+        } while (header == HeaderPending && !stopCamera(&session));
+        if (header != HeaderReady) {
+            if (header == HeaderError) pending = false;
+            if (header == HeaderInvalid) { recoverCameraLink(); pending = false; }
             break;
         }
-        if (reader.key == sk_Clear || cameraExpired(started)) break;
-        if (displayed && reader.key == sk_Enter) { capture = true; break; }
+        session.previous = session.last = 0;
+        if (!view_decode(sprite.pixels, readCamera, &session)) break;
+        // picojpeg may finish decoding before it consumes the JPEG end marker.
+        uint8_t discard[128], count;
+        while (frame.remaining && !readCamera(discard, sizeof discard, &count, &session)) {}
+        if (frame.remaining) break;
+        pending = false;
+        if (session.previous != 0xff || session.last != 0xd9 || stopCamera(&session)) break;
         gfx_SetDrawBuffer();
         gfx_ScaledSprite_NoClip((const gfx_sprite_t *)&sprite, 0, 0, 2, 2);
+        // Compact key labels leave the center and lower edges of the frame clear.
         gfx_SetColor(0);
-        gfx_FillRectangle(0, 224, 320, 16);
-        gfx_SetTextFGColor(255);
-        gfx_SetTextBGColor(0);
-        gfx_PrintStringXY("CLEAR cancel", 8, 228);
-        gfx_PrintStringXY("ENTER capture", 224, 228);
+        gfx_FillRectangle(4, 222, 88, 15);
+        gfx_FillRectangle(213, 222, 103, 15);
+        gfx_PrintStringXY("CLEAR cancel", 8, 226);
+        gfx_PrintStringXY("ENTER capture", 217, 226);
         gfx_SwapDraw();
-        displayed = true;
-        uint8_t key = os_GetCSC();
-        if (key == sk_Clear) break;
-        if (key == sk_Enter) { capture = true; break; }
+        if (!session.visible) {
+            gfx_Wait();
+            session.visible = true;
+            session.started = clock();
+            session.limit = CameraTimeoutSeconds;
+        }
+    }
+    if (pending && connected && frame.sent && (!frame.hasLength || frame.remaining)) {
+        discardingCamera = true;
+        cleanupStarted = clock();
     }
     gfx_Wait();
     gfx_SetDrawScreen();
     gfx_SetDefaultPalette(gfx_8bpp);
-    if (unfinished && connected) {
-        // A cut-off JPEG is no longer framed. Do not send commands into it.
-        connected = false;
-        srl_Close(&serial);
-        status = "Reconnect XIAO USB";
-    }
-    if (cameraExpired(started)) return false;
-    if (error || !connected) {
-        strcpy(response, connected ? "Camera frame unavailable. Check USB." : "XIAO disconnected.");
-        showResponse(false);
-    }
-    return capture;
+    if (session.key == sk_Clear || (session.visible && session.expired)) return false;
+    if (session.key == sk_Enter && connected) return true;
+    strcpy(response, connected ? "Camera frame unavailable. Try again." : "XIAO disconnected.");
+    showResponse(false);
+    return false;
 }
 
 static bool openMenu(void) {
@@ -366,7 +425,8 @@ static void runSelection(uint8_t selected) {
         showResponse(false);
         return;
     }
-    if (selected == 2 && !cameraPreview()) return;
+    if (!waitForCameraCleanup()) return;
+    if (selected == 2 && (!cameraPreview() || !waitForCameraCleanup())) return;
     if (selected < 2) {
         char prompt[PromptLimit + 1];
         if (!readPrompt(prompt, selected == 1)) return;

@@ -62,8 +62,14 @@ function templates(marker, request) {
   }
   return { triple,digits };
 }
+// These two text rows identify the stock camera opening screen on the physical CE.
+const cameraOpening = fs.readFileSync(path.join(__dirname,'ai84-refs','camera-opening.bmp'));
+validate(cameraOpening);
+const cameraTitle = inkRow(cameraOpening,1);
+const cameraStatus = inkRow(cameraOpening,3);
 function actionFor(bmp, refs) {
   validate(bmp);
+  if (inkRow(bmp,1).equals(cameraTitle) && inkRow(bmp,3).equals(cameraStatus)) return 'take-photo';
   if (!inkRow(bmp,6).equals(refs.triple)) return;
   if (refs.title && !inkRow(bmp,1).equals(refs.title)) return;
   const row = inkRow(bmp,7);
@@ -109,7 +115,11 @@ async function publish(calc, benchDir, text, updateMenu, ensureNormal) {
     console.log('AI84 response ready. On TI: PRGM > TI-Basic > EXEC > AIMSG > ENTER.');
   } finally { await fsp.rm(dir,{recursive:true,force:true}); }
 }
-function createLinkHandler(benchDir) {
+function createLinkHandler(benchDir, overrides = {}) {
+  const dispatchAction = overrides.dispatch || dispatch;
+  const storeHistory = overrides.appendHistory || appendHistory;
+  const publishResult = overrides.publish || publish;
+  const capture = overrides.captureScreen || (calc => require('./calculator.cjs').captureScreen(calc));
   const refsDir = path.join(benchDir,'ai84-refs');
   const headerFile = path.join(refsDir,'request.bmp');
   const request = fs.existsSync(headerFile) ? fs.readFileSync(headerFile) : undefined;
@@ -119,7 +129,7 @@ function createLinkHandler(benchDir) {
   const { normalScreen } = require('./stock-preview.cjs');
   return async function handle(calc,bmp) {
     const ensureNormal = async () => {
-      if (!normalScreen(await require('./calculator.cjs').captureScreen(calc),marker))
+      if (!normalScreen(await capture(calc),marker))
         throw Error('Normal calculator status could not be verified.');
     };
     if (!normalScreen(bmp,marker)) return false;
@@ -127,16 +137,28 @@ function createLinkHandler(benchDir) {
     if (!action) return false;
     // The viewer handles its continuation markers inside one USB session.
     if (action.startsWith('preview-')) return false;
-    let prompt = '', message, updated = false;
+    let prompt = '', message, updated = false, captureAccepted = false;
     try {
       if (action==='ask') prompt = await decode(await readString(calc));
       message = action === 'take-photo'
-        ? await require('./stock-preview.cjs').preview(calc, benchDir, refs)
-        : await dispatch(action,prompt,{bench:benchDir});
+        ? await (overrides.preview || require('./stock-preview.cjs').preview)(calc, benchDir, refs,
+            directory => {
+              captureAccepted = true;
+              return dispatchAction('ask-photo', '', {bench:benchDir, directory});
+            })
+        : await dispatchAction(action,prompt,{bench:benchDir});
+      // CLEAR and timeout return to AI84 on the calculator itself.
+      if (action === 'take-photo' && message === null) return 'camera-finished';
       if (!message) throw Error('The accessory returned an empty response.');
-      if (action==='ask' || (action==='ask-photo' && !/^(Take a photo first|Set the bench Gateway key|Saved photo supports)/.test(message))) {
-        await appendHistory(action==='ask' ? prompt : 'Solve my saved photo',message);
-        updated = true;
+      if (action==='ask' || (['ask-photo','take-photo'].includes(action) &&
+          !/^(Take a photo first|Set the bench Gateway key|Saved photo supports)/.test(message))) {
+        try {
+          await storeHistory(action==='ask' ? prompt : 'Solve my saved photo',message);
+          updated = true;
+        } catch (error) {
+          // Do not lose a successful AI answer merely because local history is unavailable.
+          console.warn('AI84 could not update chat history.');
+        }
       }
     } catch (error) {
       // Keep the physical display readable and avoid copying command-line context.
@@ -144,17 +166,26 @@ function createLinkHandler(benchDir) {
       console.warn('AI84 action failed:', action, /^TI variable read failed, status 0x[0-9a-f]+$/.test(first) ? first : 'see AIMSG');
       message = first.startsWith('Command failed:') ? 'Bench command failed. Check the Mac connection and retry.' : first;
     }
-    await publish(calc,benchDir,message,updated,ensureNormal);
-    if (action === 'take-photo' && /^(Photo saved\.|Camera cancelled\.|Camera closed)/.test(message)) {
-      // Reopen the existing menu only if the calculator still shows a known
-      // camera handoff. Do not send keys if the user has moved elsewhere.
-      const current = await require('./calculator.cjs').captureScreen(calc);
-      const handoff = normalScreen(current,marker) && actionFor(current,refs);
-      if (handoff === 'take-photo' || (handoff && handoff.startsWith('preview-'))) {
-        const keys = [0x8e, 0xc6, 0xda, 0x9a, 0xa2, 0x96, 0x92, 5];
+    if (action === 'take-photo') {
+      // The user may leave the idle handoff while the AI is working.
+      const cameraHandoff = async () => {
+        const current = await capture(calc);
+        const handoff = normalScreen(current,marker) && actionFor(current,refs);
+        return handoff === (captureAccepted ? 'preview-save' : 'take-photo');
+      };
+      if (!await cameraHandoff()) return 'camera-finished';
+      await publishResult(calc,benchDir,message,updated,async () => {
+        if (!await cameraHandoff()) throw Error('Camera response screen changed.');
+      });
+      if (await cameraHandoff()) {
+        const name = 'AIMSG';
+        const keys = [0x8e, 0xc6, 0xda, ...Array.from(name, ch =>
+          0x9a + ch.charCodeAt(0) - 65), 5];
         for (const key of keys) { await calc.pressKey(key); await delay(70); }
       }
+      return 'camera-finished';
     }
+    await publishResult(calc,benchDir,message,updated,ensureNormal);
     return true;
   };
 }
