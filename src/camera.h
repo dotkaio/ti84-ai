@@ -254,6 +254,66 @@ bool capturePreviewJpeg(uint8_t **outBuf, size_t *outLen) {
     return true;
 }
 
+// Captures one grayscale frame and box-averages it down to width x height.
+// The caller frees *outBuf. The sensor is switched to grayscale for the single
+// capture and restored to JPEG afterwards.
+bool captureGrayscaleThumb(int width, int height, uint8_t **outBuf, size_t *outLen) {
+    if (!outBuf || !outLen || width <= 0 || height <= 0) return false;
+    if (!initialized && !init()) return false;
+
+    sensor_t *s = esp_camera_sensor_get();
+    if (!s) return false;
+    if (s->set_pixformat(s, PIXFORMAT_GRAYSCALE) != 0) {
+        Serial.println("Grayscale pixformat failed");
+        return false;
+    }
+    // Discard frames captured before the format switch took effect.
+    for (int i = 0; i < 2; ++i) {
+        camera_fb_t *stale = esp_camera_fb_get();
+        if (stale) esp_camera_fb_return(stale);
+    }
+    camera_fb_t *fb = esp_camera_fb_get();
+    s->set_pixformat(s, PIXFORMAT_JPEG);
+    if (!fb) {
+        Serial.println("Grayscale capture failed");
+        return false;
+    }
+    if (fb->format != PIXFORMAT_GRAYSCALE || fb->len < fb->width * fb->height) {
+        esp_camera_fb_return(fb);
+        Serial.println("Unexpected grayscale frame format");
+        return false;
+    }
+
+    uint8_t *out = allocBuffer(static_cast<size_t>(width) * height);
+    if (!out) {
+        esp_camera_fb_return(fb);
+        Serial.println("Thumbnail malloc failed");
+        return false;
+    }
+
+    const int srcW = fb->width, srcH = fb->height;
+    for (int y = 0; y < height; ++y) {
+        const int y0 = y * srcH / height, y1 = (y + 1) * srcH / height;
+        for (int x = 0; x < width; ++x) {
+            const int x0 = x * srcW / width, x1 = (x + 1) * srcW / width;
+            uint32_t sum = 0, count = 0;
+            for (int yy = y0; yy < y1; ++yy) {
+                const uint8_t *row = fb->buf + yy * srcW;
+                for (int xx = x0; xx < x1; ++xx) {
+                    sum += row[xx];
+                    ++count;
+                }
+            }
+            out[y * width + x] = count ? static_cast<uint8_t>(sum / count) : 0;
+        }
+    }
+    esp_camera_fb_return(fb);
+
+    *outBuf = out;
+    *outLen = static_cast<size_t>(width) * height;
+    return true;
+}
+
 const uint8_t *lastCaptureData() { return lastJpeg; }
 size_t lastCaptureSize() { return lastJpegLen; }
 uint16_t lastCaptureWidth() { return lastJpegWidth; }

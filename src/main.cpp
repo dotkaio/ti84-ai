@@ -21,6 +21,9 @@ constexpr unsigned long kHeartbeatIntervalMs = 10000;
 constexpr unsigned long kProgramSendDelayMs = 300;
 constexpr char kUsbCameraPing[] = "TI84_CAMERA_PING";
 constexpr char kUsbCameraCapture[] = "TI84_CAMERA_CAPTURE";
+constexpr char kUsbCameraFrame[] = "TIAI FRAME";
+constexpr int kFrameWidth = 128;
+constexpr int kFrameHeight = 64;
 constexpr uint8_t kTiMachineIdComputer = 0x23;
 constexpr uint8_t kTiVarTypeProgram = 0x05;
 constexpr uint8_t kTiCmdRequestToSend = 0xC9;
@@ -79,7 +82,47 @@ bool usbCommandOverflow = false;
 void handleCeCommand(const String &command);
 #endif
 
+// Streams a 128x64 1-bit frame as 64 lines of 32 hex digits (16 bytes each).
+// Bit 7 of each byte is the leftmost pixel; 1 is dark. Protocol:
+//   TIAI/1 FRAME BEGIN
+//   <64 hex lines>
+//   TIAI/1 FRAME END
+bool sendUsbCameraFrame() {
+    uint8_t *gray = nullptr;
+    size_t grayLen = 0;
+    if (!Camera::captureGrayscaleThumb(kFrameWidth, kFrameHeight, &gray, &grayLen)) {
+        return false;
+    }
+    static const char hexDigits[] = "0123456789ABCDEF";
+    Serial.print("TIAI/1 FRAME BEGIN\n");
+    for (int y = 0; y < kFrameHeight; ++y) {
+        char line[kFrameWidth / 4 + 1];
+        for (int x = 0; x < kFrameWidth; x += 4) {
+            uint8_t nibble = 0;
+            for (int b = 0; b < 4; ++b) {
+                const int px = x + b;
+                const bool dark = gray[y * kFrameWidth + px] < 128;
+                nibble = static_cast<uint8_t>((nibble << 1) | (dark ? 1 : 0));
+            }
+            line[x / 4] = hexDigits[nibble];
+        }
+        line[kFrameWidth / 4] = '\0';
+        Serial.print(line);
+        Serial.print('\n');
+    }
+    Serial.print("TIAI/1 FRAME END\n");
+    Serial.flush();
+    free(gray);
+    return true;
+}
+
 void handleUsbCameraCommand(const String &command) {
+    if (command == kUsbCameraFrame) {
+        if (!sendUsbCameraFrame()) {
+            Serial.print("TIAI/1 FRAME ERROR\n");
+        }
+        return;
+    }
 #ifdef TIAI_CE_USB
     // Stock TI-84 Plus CE Python can communicate with a TI-Innovator-style
     // peripheral from TI-BASIC using Send()/Get().  Keep this first probe

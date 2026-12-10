@@ -1,4 +1,5 @@
 #include <graphx.h>
+#include "viewfinder.h"
 #include <srldrvce.h>
 #include <tice.h>
 #include <stdbool.h>
@@ -106,7 +107,7 @@ static void drawFrame(const char *title, const char *footer) {
 }
 
 static const char *const menu[] = {
-    "Ask a question", "Reply", "Take photo", "Previous answer",
+    "Ask a question", "Reply", "Take Picture", "Previous answer",
     "Connect Wi-Fi", "Configure Wi-Fi and Gateway", "Disconnect Wi-Fi"
 };
 static const uint8_t menuCount = sizeof menu / sizeof menu[0];
@@ -192,6 +193,140 @@ static void showResponse(bool canScroll) {
     }
 }
 
+typedef struct {
+    size_t remaining;
+    clock_t start;
+    uint8_t previous, last, key;
+    bool failed;
+} CameraReader;
+
+static unsigned char readCamera(uint8_t *out, uint8_t wanted, uint8_t *actual, void *context) {
+    CameraReader *reader = context;
+    size_t target = wanted < reader->remaining ? wanted : reader->remaining;
+    *actual = 0;
+    while (*actual < target) {
+        serviceUsb();
+        if (!connected || (unsigned long)(clock() - reader->start) >= 25 * CLOCKS_PER_SEC) {
+            reader->failed = true;
+            return PJPG_STREAM_READ_ERROR;
+        }
+        uint8_t key = os_GetCSC();
+        if (key == sk_Clear || (!reader->key && key == sk_Enter)) reader->key = key;
+        int count = srl_Read(&serial, out + *actual, target - *actual);
+        if (count < 0) {
+            reader->failed = true;
+            return PJPG_STREAM_READ_ERROR;
+        }
+        for (int i = 0; i < count; ++i) {
+            reader->previous = reader->last;
+            reader->last = out[*actual + i];
+        }
+        *actual += count;
+        reader->remaining -= count;
+    }
+    return 0;
+}
+
+static bool cameraHeader(CameraReader *reader) {
+    static const char request[] = "TI84_CAMERA_CAPTURE\n";
+    static const char prefix[] = "TI84_CAMERA_JPEG ";
+    size_t sent = 0, used = 0;
+    char line[48];
+    bool overflow = false;
+    while (connected && (unsigned long)(clock() - reader->start) < 20 * CLOCKS_PER_SEC) {
+        serviceUsb();
+        if (!connected) return false;
+        if (sent < sizeof request - 1) {
+            int count = srl_Write(&serial, request + sent, sizeof request - 1 - sent);
+            if (count < 0) return false;
+            sent += count;
+            continue;
+        }
+        char c;
+        int count = srl_Read(&serial, &c, 1);
+        if (count < 0) return false;
+        if (!count || c == '\r') continue;
+        if (c != '\n') {
+            if (used < sizeof line - 1) line[used++] = c;
+            else overflow = true;
+            continue;
+        }
+        line[used] = 0;
+        if (!overflow && !strcmp(line, "TI84_CAMERA_ERROR")) return false;
+        if (!overflow && !strncmp(line, prefix, sizeof prefix - 1)) {
+            unsigned long n = 0;
+            for (const char *p = line + sizeof prefix - 1; *p; ++p) {
+                if (*p < '0' || *p > '9') return false;
+                n = n * 10 + (*p - '0');
+                if (n > 2UL * 1024 * 1024) return false;
+            }
+            reader->remaining = n;
+            return n >= 4;
+        }
+        overflow = false;
+        used = 0;
+    }
+    return false;
+}
+
+static bool cameraPreview(void) {
+    static struct { uint8_t width, height, pixels[ViewWidth * ViewHeight]; }
+        sprite = {ViewWidth, ViewHeight, {0}};
+    static uint16_t palette[256];
+    for (int c = 0; c < 256; ++c) {
+        int r = (c >> 5) * 255 / 7, g = ((c >> 2) & 7) * 255 / 7, b = (c & 3) * 85;
+        palette[c] = gfx_RGBTo1555(r, g, b);
+    }
+    gfx_SetPalette(palette, sizeof palette, 0);
+    drawFrame("Take Picture", "ENTER take picture    CLEAR cancel");
+    printLine("Opening camera...", 94);
+    bool capture = false, error = false, displayed = false;
+    while (connected) {
+        CameraReader reader = {0};
+        reader.start = clock();
+        if (!cameraHeader(&reader)) { error = true; break; }
+        bool decoded = view_decode(sprite.pixels, readCamera, &reader);
+        // Drain the JPEG before sending another serial command.
+        uint8_t discard[128], count;
+        while (reader.remaining && !reader.failed)
+            readCamera(discard, sizeof discard, &count, &reader);
+        if (!decoded || reader.failed || reader.previous != 0xff || reader.last != 0xd9) {
+            error = true;
+            break;
+        }
+        if (reader.key == sk_Clear) break;
+        if (displayed && reader.key == sk_Enter) { capture = true; break; }
+        gfx_ScaledSprite_NoClip((const gfx_sprite_t *)&sprite, 32, 28, 2, 2);
+        displayed = true;
+        uint8_t key = os_GetCSC();
+        if (key == sk_Clear) break;
+        if (key == sk_Enter) { capture = true; break; }
+    }
+    gfx_SetDefaultPalette(gfx_8bpp);
+    if (error || !connected) {
+        strcpy(response, connected ? "Camera frame unavailable. Check USB." : "XIAO disconnected.");
+        showResponse(false);
+    }
+    return capture;
+}
+
+static bool openMenu(void) {
+    static const uint8_t keys[] = {sk_5, sk_2, sk_4, sk_6, sk_Enter};
+    uint8_t matched = 0;
+    drawFrame("TI-84 AI", "CLEAR exit");
+    printLine("Press 5246 then ENTER to open the AI menu.", 70);
+    for (;;) {
+        uint8_t key = os_GetCSC();
+        if (!key) continue;
+        if (key == sk_Clear) return false;
+        if (key == keys[matched]) {
+            if (++matched == sizeof keys) return true;
+        } else {
+            matched = key == keys[0] ? 1 : 0;
+        }
+    }
+}
+
 static void runSelection(uint8_t selected) {
     static const char *const commands[] = {"ASK", "REPLY", "5", "9", "1", "3", "2"};
     char command[PromptLimit + 8];
@@ -200,6 +335,7 @@ static void runSelection(uint8_t selected) {
         showResponse(false);
         return;
     }
+    if (selected == 2 && !cameraPreview()) return;
     if (selected < 2) {
         char prompt[PromptLimit + 1];
         if (!readPrompt(prompt, selected == 1)) return;
@@ -223,6 +359,7 @@ static void runSelection(uint8_t selected) {
 
 int main(void) {
     gfx_Begin();
+    if (!openMenu()) { gfx_End(); return 0; }
     if (usb_Init(usbEvent, NULL, NULL, USB_DEFAULT_INIT_FLAGS) != USB_SUCCESS) {
         strcpy(response, "Could not initialize calculator USB.");
         showResponse(false);

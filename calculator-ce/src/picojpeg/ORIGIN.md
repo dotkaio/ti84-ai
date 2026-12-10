@@ -1,0 +1,1 @@
+picojpeg by Rich Geldreich is public domain. This copy is based on revision [8ab33a9](https://github.com/richgel999/picojpeg/tree/8ab33a909b4115ace4a952b7ffcb64c350f9298d). Local changes make pointer updates sequenced, replace negative signed shifts, validate baseline scan parameters, and remove unused code for the CE compiler.
