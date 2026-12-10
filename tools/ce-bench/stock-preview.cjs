@@ -109,7 +109,7 @@ async function preview(calc, bench, refs) {
   const names = await directory(calc);
   const slot = Array.from({length:10}, (_,i)=>i).find(i=>!names.has('PIC'+i));
   if (slot === undefined) throw Error('Camera preview needs one unused Pic slot.');
-  const viewer = 'AICAMV5'+slot;
+  const viewer = 'AICAMV6'+slot;
   const temp = await fs.mkdtemp(path.join(os.tmpdir(),'ai84-view-'));
   const jpeg = path.join(temp,'last-photo.jpg'), pic = path.join(temp,'frame.8ci');
   const program = path.join(temp,viewer+'.8xp');

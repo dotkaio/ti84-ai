@@ -69,7 +69,7 @@ def handoff(label, column, message):
 
 def build_viewer(slot, name, dest):
     draw = [f"RecallPic Pic{slot}", "TextColor(BLACK)",
-            'Text(151,4,"ENTER capture   CLEAR cancel")', "DispGraph"]
+            'Text(4,4,"ENTER capture   CLEAR cancel")', "DispGraph"]
     poll = ["getKey", "If Ans=105", "Goto OK", "If Ans=45", "Goto NO"]
     lines = ["If Ans=1", "Goto B"]
     for label, following in [("A", "NX"), ("B", "NY")]:
