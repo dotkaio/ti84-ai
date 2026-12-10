@@ -6,6 +6,9 @@ const device = usb.getDevices().then(devices => devices.find(d =>
   d.vendorId === 0x0451 && d.productId === 0xe008 && d.productName === 'TI-84 Plus CE'
 ));
 const calculatorOnly = new Proxy(usb, { get(target, property) {
+  // Each USB worker owns one enumerated TI. A camera reconnect must not
+  // trigger ticalc-usb's browser hotplug handler during a calculator request.
+  if (property === 'addEventListener' || property === 'removeEventListener') return () => {};
   if (property === 'getDevices') return async () => [await device].filter(Boolean);
   const value = target[property];
   return typeof value === 'function' ? value.bind(target) : value;

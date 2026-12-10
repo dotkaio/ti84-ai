@@ -28,6 +28,7 @@ async function receive(protocol, expectedType) {
     const message = Buffer.concat(chunks);
     if (message.length < 6 || message.readUInt32BE(0) !== total - 6) throw new Error('Invalid variable reply');
     const kind = message.readUInt16BE(4), body = message.subarray(6);
+    if (Array.isArray(expectedType) && expectedType.includes(kind)) return { kind, body };
     if (kind === expectedType) return body;
     if (kind === 0xEE00 && body.length >= 2) throw new Error('TI variable read failed, status 0x' + body.readUInt16BE().toString(16));
     if (kind !== 0xBB00 || body.length !== 4 || ++delays > 8 || body.readUInt32BE() > 3000000) {
@@ -38,14 +39,14 @@ async function receive(protocol, expectedType) {
   }
 }
 
-async function readString(calculator) {
+async function readVariable(calculator, variableName, type) {
   const protocol = calculator._d;
-  const name = Buffer.from('Str9', 'ascii');
+  const name = Buffer.from(variableName, 'ascii');
   await protocol.send({type: 0x000C, data: [
     0, name.length, ...name, 0,             // empty folder, NUL-terminated name
     1, 255, 255, 255, 255,                 // variable request flags
     0, 3, 0, 3, 0, 8, 0, 1,              // return archive flag, version and size
-    0, 1, 0, 0x11, 0, 4, 0xF0, 7, 0, 4,   // filter to TI string (type 4)
+    0, 1, 0, 0x11, 0, 4, 0xF0, 7, 0, type, // requested TI variable type
     0, 0
   ]});
   const header = await receive(protocol, 0x000A);
@@ -57,7 +58,11 @@ async function readString(calculator) {
   if (contents.length < 2 || contents.readUInt16LE(0) !== contents.length - 2) {
     throw new Error('Invalid TI string length');
   }
-  return contents.subarray(2); // TI token bytes, not UTF-8
+  return contents;
 }
 
-module.exports = { readString };
+async function readString(calculator) {
+  return (await readVariable(calculator, 'Str9', 4)).subarray(2);
+}
+
+module.exports = { readString, readVariable, receive };

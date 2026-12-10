@@ -9,8 +9,10 @@ const { createHash } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 
 const usage = [
-  'Usage: node ai84-shortcut.cjs MARKER.bmp SELECTION.bmp SELECT_KEYS [BENCH_DIR] [--linked [--refresh DIR]] [--once]',
-  'MARKER.bmp: clear the idle home screen, type 84.84 and press ENTER, then capture.',
+  'Usage: node ai84-shortcut.cjs --home [REFERENCE_DIR] | --menu-only',
+  'Custom marker: node ai84-shortcut.cjs MARKER.bmp SELECTION.bmp SELECT_KEYS [BENCH_DIR] [--linked [--refresh DIR]] [--once]',
+  'Home mode uses built-in 5246 templates, or home-5246.bmp and home-ai84.bmp in REFERENCE_DIR.',
+  'Custom marker mode uses the supplied exact result and selection captures.',
   'SELECTION.bmp: from that marker screen, select AI84 and capture prgmAI84 before ENTER.',
   'SELECT_KEYS: comma-separated verified USB navigation codes, excluding the final execute key.',
   'BENCH_DIR: directory containing calculator.cjs (defaults to this script’s directory).',
@@ -54,8 +56,10 @@ function parseKeys(s) {
   return tokens.map(Number);
 }
 async function waitForScreen(calc, captureScreen, reference, pause, message) {
+  const phases = Array.isArray(reference) ? reference : [reference];
   for (let i = 0; i < 12; i++) {
-    if (bodyPixels(await captureScreen(calc)).equals(reference)) return;
+    const captured = bodyPixels(await captureScreen(calc));
+    if (phases.some(phase => phase.equals(captured))) return;
     await pause(150);
   }
   throw Error(message);
@@ -92,14 +96,26 @@ async function usbJob(job) {
   const { withCalculator, captureScreen } = require(path.join(job.bench, 'calculator.cjs'));
   return withCalculator(async calc => {
     if (job.kind === 'capture') return captureScreen(calc);
+    if (job.kind === 'install') {
+      const reference = fs.readFileSync(path.join(job.bench,'ai84-refs','marker.bmp'));
+      const screen = await captureScreen(calc);
+      if (!require('./stock-preview.cjs').normalScreen(screen, reference)) throw Error('Installation requires normal mode.');
+      await prepareRefresh(job.refreshDir, job.bench)(calc);
+      return true;
+    }
     if (job.kind === 'service') {
       const current = await captureScreen(calc);
       if (signature(current) !== job.signature) return false;
       return require('./ai84-link.cjs').createLinkHandler(job.bench)(calc, current);
     }
     if (job.kind !== 'launch') throw Error('Unknown USB job.');
-    const marker = bodyPixels(fs.readFileSync(job.markerFile));
-    const selection = bodyPixels(fs.readFileSync(job.selectionFile));
+    const markerBmp = fs.readFileSync(job.markerFile);
+    if (!require('./stock-preview.cjs').normalScreen(await captureScreen(calc),markerBmp))
+      throw Error('Normal calculator status could not be verified.');
+    const markerBody = bodyPixels(markerBmp);
+    const selectionBody = bodyPixels(fs.readFileSync(job.selectionFile));
+    const marker = job.home ? cursorPhases(markerBody, 2) : markerBody;
+    const selection = job.home ? cursorPhases(selectionBody, 98) : selectionBody;
     await waitForScreen(calc, captureScreen, marker, delay,
       'The home screen changed before the shortcut could launch.');
     if (job.refreshDir) {
@@ -118,7 +134,7 @@ function runJob(job) {
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     let result;
     const stop = () => worker.kill('SIGTERM');
-    const timer = setTimeout(stop, job.kind === 'capture' ? 16000 : job.kind === 'launch' ? 65000 : 240000);
+    const timer = setTimeout(stop, job.kind === 'capture' ? 16000 : job.kind === 'service' ? 240000 : 65000);
     process.once('exit', stop);
     worker.on('message', value => { result = value; });
     worker.once('error', reject);
@@ -136,6 +152,7 @@ async function watch(options, run = runJob, pause = delay) {
   const { marker, bench, identify, once } = options;
   let armed = false, hits = 0, failures = 0, heldAction, firstFrame = true;
   let refreshDir = options.refreshDir;
+  let initialCapture = true;
   for (;;) {
     let bmp;
     try {
@@ -153,7 +170,9 @@ async function watch(options, run = runJob, pause = delay) {
     const screen = bodyPixels(bmp);
     if (identify) {
       const action = identify(bmp);
-      if (firstFrame) heldAction = action;
+      // An explicit camera request may already be waiting when the bench starts.
+      // A later USB reconnect must not replay a previously handled action.
+      if (firstFrame && !(initialCapture && (options.menuOnly || options.home) && action === 'take-photo')) heldAction = action;
       if (action !== heldAction && action) {
         // A fresh worker revalidates this exact request before dispatching.
         // Failure of any mutating job is terminal, since its outcome can be uncertain.
@@ -161,22 +180,104 @@ async function watch(options, run = runJob, pause = delay) {
       }
       heldAction = action;
     }
+    initialCapture = false;
     firstFrame = false;
+    if (options.menuOnly) { await pause(450); continue; }
     if (differsBeyondOneCell(screen, marker)) {
-      armed = true; hits = 0;
-    } else if (armed && screen.equals(marker) && ++hits >= 2) {
+      // Home mode requires a cleared entry line or a prefix of 5246 on it.
+      // A menu closed over an old calculator result must never arm the shortcut.
+      armed = !options.homeEntries || options.homeEntries.some(entry => entry.equals(screen));
+      hits = 0;
+    } else if (armed && (options.markerPhases || [marker]).some(phase => screen.equals(phase)) && ++hits >= 2) {
       await run({ kind: 'launch', bench, keys: options.keys, refreshDir,
-        markerFile: options.markerFile, selectionFile: options.selectionFile });
+        markerFile: options.markerFile, selectionFile: options.selectionFile, home: options.home });
       refreshDir = undefined;
       console.log('Verified the AI84 selection and sent ENTER.');
       if (once) return;
       armed = false; hits = 0;
     }
     // Vary spacing slightly so a steady blink cannot hide the template indefinitely.
-    await pause(1300 + Math.floor(Math.random() * 350));
+    await pause((options.home ? 450 : 1300) + Math.floor(Math.random() * 350));
   }
 }
+function linkedActions(bench) {
+  const { templates, actionFor } = require('./ai84-link.cjs');
+  const read = name => fs.readFileSync(path.join(bench, 'ai84-refs', name + '.bmp'));
+  const refs = templates(read('marker'), read('request'));
+  return bmp => actionFor(bmp, refs);
+}
+
+// The home entry cursor blinks in a fixed 10 x 14 cell on the third row.
+// Accept exactly the two observed phases; every other pixel must still match.
+function cursorPhases(body, x) {
+  const alt = Buffer.from(body);
+  const phase = body[47 * width * 3 + x * 3];
+  if (phase !== 0 && phase !== 255) return [body];
+  for (let y = 47; y <= 60; y++) {
+    const start = (y * width + x) * 3;
+    if (!body.subarray(start, start + 30).every(value => value === phase)) return [body];
+    alt.fill(255 - phase, start, start + 30);
+  }
+  return [body, alt];
+}
+
+function homeEntryScreens(marker) {
+  const screens = [];
+  for (let digits = 0; digits <= 4; digits++) {
+    const entry = Buffer.alloc(marker.length, 255);
+    const edge = digits * 12;
+    for (let y = 0; y <= 20; y++) {
+      const start = y * width * 3;
+      marker.copy(entry, start, start, start + edge * 3);
+    }
+    screens.push(entry);
+    const cursor = Buffer.from(entry);
+    for (let y = 7; y <= 20; y++) {
+      const start = (y * width + edge + 2) * 3;
+      cursor.fill(0, start, start + 30);
+    }
+    screens.push(cursor);
+  }
+  return screens;
+}
+
+function homeOptions(referenceDir) {
+  const dir = referenceDir || path.join(__dirname, 'ai84-refs');
+  const markerFile = path.resolve(dir, 'home-5246.bmp');
+  const selectionFile = path.resolve(dir, 'home-ai84.bmp');
+  const reference = fs.readFileSync(path.join(__dirname, 'ai84-refs', 'marker.bmp'));
+  const marker = fs.readFileSync(markerFile);
+  const selection = fs.readFileSync(selectionFile);
+  const { normalScreen } = require('./stock-preview.cjs');
+  if (![marker, selection].every(screen => normalScreen(screen, reference)) ||
+      !differsBeyondOneCell(bodyPixels(marker), bodyPixels(selection))) {
+    throw Error('Expected distinct normal-mode home result and prgmAI84 selection captures.');
+  }
+  // TI-OS k_Exec inserts prgm; the four subsequent keys spell AI84.
+  // The worker verifies the resulting command on the LCD before sending ENTER.
+  return { bench: __dirname, home: true, marker: bodyPixels(marker), markerFile, selectionFile,
+    markerPhases: cursorPhases(bodyPixels(marker), 2), homeEntries: homeEntryScreens(bodyPixels(marker)), keys: [0xda, 0x9a, 0xa2, 0x96, 0x92], identify: linkedActions(__dirname) };
+}
 async function main(argv) {
+  if (argv[0] === '--install' && argv.length === 2) {
+    await runJob({kind:'install',bench:__dirname,refreshDir:path.resolve(argv[1])});
+    console.log('Installed AIKEY and AI84.');
+    return;
+  }
+  if (argv.length === 1 && argv[0] === '--menu-only') {
+    console.log('Listening for AI84. Open AIKEY and press 5246 ENTER.');
+    return watch({bench:__dirname,menuOnly:true,identify:linkedActions(__dirname)});
+  }
+  if (argv[0] === '--home' && argv.length <= 2) {
+    let options;
+    try { options = homeOptions(argv[1]); }
+    catch (error) {
+      console.warn('Home shortcut unavailable:', error.message, 'Open AIKEY for 5246 ENTER.');
+      return watch({bench:__dirname,menuOnly:true,identify:linkedActions(__dirname)});
+    }
+    console.log('Listening on the home screen. Press CLEAR, then 5246 ENTER.');
+    return watch(options);
+  }
   if (argv.includes('--help')) { console.log(usage); return; }
   const args = argv.filter(a => a !== '--once' && a !== '--linked');
   const refreshAt = args.indexOf('--refresh');
@@ -201,7 +302,7 @@ async function main(argv) {
     const refs = templates(fs.readFileSync(markerFile), fs.existsSync(refPath) ? fs.readFileSync(refPath) : undefined);
     options.identify = bmp => actionFor(bmp, refs);
   }
-  console.log('AI84 shortcut is waiting. On the idle home screen press CLEAR, then 8 4 . 8 4 ENTER.');
+  console.log('Waiting for a fresh match to the supplied home-screen marker.');
   await watch(options);
 }
 if (require.main === module && process.argv[2] === '--usb-worker' && process.send) {
@@ -218,4 +319,4 @@ if (require.main === module && process.argv[2] === '--usb-worker' && process.sen
     process.exit(1);
   });
 }
-module.exports = { bodyPixels, differsBeyondOneCell, parseKeys, prepareRefresh, watch, runJob, signature };
+module.exports = { bodyPixels, differsBeyondOneCell, parseKeys, prepareRefresh, watch, runJob, signature, homeOptions };

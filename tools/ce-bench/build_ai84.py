@@ -9,9 +9,10 @@ from pathlib import Path
 from tivars import TI_84PCE, TIProgram
 
 WIDTH = 26
-CHOICES = ["Ask a question", "Chat history", "Take photo", "Ask about photo",
+CHOICES = ["Ask a question", "Chat history", "Take Picture", "Ask about photo",
            "WiFi setup", "Forget WiFi", "Link status"]
-KEYS = {"up": 25, "down": 34, "left": 24, "right": 26, "enter": 105, "clear": 45}
+KEYS = {"up": 25, "down": 34, "left": 24, "right": 26, "enter": 105, "clear": 45,
+        "5": 83, "2": 93, "4": 82, "6": 84}
 
 
 class Screens:
@@ -79,12 +80,20 @@ def ai_source(history, linked=False):
     home = [ui.label() for _ in CHOICES]
     detail = [ui.label() for _ in CHOICES]
     quit_label = ui.label()
-    for i, current in enumerate(home):
-        rows = {1: 'AI84', 10: 'ENTER pick  CLEAR exit'}
-        for j, name in enumerate(CHOICES):
-            rows[j + 2] = ('>' if i == j else ' ') + name
-        ui.screen(current, rows, {'up': home[(i-1) % len(home)], 'down': home[(i+1) % len(home)],
-                                 'enter': detail[i], 'clear': quit_label})
+    if linked:
+        # The TI-OS menu accepts both physical arrow keys and DirectUSB key events.
+        # Route each existing back destination to the same menu.
+        ui.lines.extend("Lbl " + label for label in home)
+        choices = [f'"{name}",{label}' for name, label in zip(CHOICES, detail)]
+        choices.append(f'"Exit",{quit_label}')
+        ui.lines.append('Menu("AI84",' + ",".join(choices) + ")")
+    else:
+        for i, current in enumerate(home):
+            rows = {1: 'AI84', 10: 'ENTER pick  CLEAR exit'}
+            for j, name in enumerate(CHOICES):
+                rows[j + 2] = ('>' if i == j else ' ') + name
+            ui.screen(current, rows, {'up': home[(i-1) % len(home)], 'down': home[(i+1) % len(home)],
+                                     'enter': detail[i], 'clear': quit_label})
 
     for i in (0, 2, 3, 4, 5, 6):
         if linked:
@@ -143,15 +152,14 @@ def response_source(text):
 
 def shortcut_source():
     ui = Screens()
-    first, second, third, launch, done = (ui.label() for _ in range(5))
-    for current, key, target in [(first, 'left', second),
-                                 (second, 'right', third),
-                                 (third, 'enter', launch)]:
-        actions = {key: target, 'clear': done}
-        if current != first and key != 'left':
-            actions['left'] = second
-        rows = {1: 'AI84 launch pad', 3: 'Enter key sequence.', 10: 'CLEAR exit'}
-        ui.screen(current, rows, actions, unexpected=first if current != first else None)
+    stages = [ui.label() for _ in range(6)]
+    first, launch, done = stages[0], stages[-1], ui.label()
+    for i, key in enumerate(("5", "2", "4", "6", "enter")):
+        actions = {key: stages[i+1], 'clear': done}
+        if i:
+            actions['5'] = stages[1]
+        rows = {1: 'AI84 launch pad', 3: 'Press 5246 then ENTER.', 10: 'CLEAR exit'}
+        ui.screen(stages[i], rows, actions, unexpected=first if i else None)
     ui.lines.extend(['Lbl ' + launch, 'prgmAI84', 'Lbl ' + done, 'ClrHome', 'Return'])
     return '\n'.join(ui.lines)
 

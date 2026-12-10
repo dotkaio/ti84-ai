@@ -11,7 +11,7 @@ const { dispatch } = require('./ai84-dispatch.cjs');
 const run = promisify(execFile);
 
 const WIDTH = 320, ROW_HEIGHT = 20, COL_WIDTH = 12, FIRST_ROW = 30;
-const ACTIONS = {1:'ask', 3:'take-photo', 4:'ask-photo', 5:'setup', 6:'forget', 7:'status'};
+const ACTIONS = {1:'ask', 3:'take-photo', 4:'ask-photo', 5:'setup', 6:'forget', 7:'status', 8:'preview-next', 9:'preview-save', 10:'preview-cancel', 11:'preview-next-alt'};
 function validate(bmp) {
   if (bmp.length !== 54+320*240*3 || bmp.toString('ascii',0,2) !== 'BM' ||
       bmp.readUInt32LE(10)!==54 || bmp.readInt32LE(18)!==320 || bmp.readInt32LE(22)!==-240 ||
@@ -81,7 +81,7 @@ async function sendProgram(calc, file, expectedName, benchDir) {
       parsed.entries[0].name !== expectedName || !calc.canReceive(parsed)) throw Error('Invalid AI84 program transfer.');
   await calc.sendFile(parsed);
 }
-async function publish(calc, benchDir, text, updateMenu) {
+async function publish(calc, benchDir, text, updateMenu, ensureNormal) {
   const dir = await fsp.mkdtemp(path.join(os.tmpdir(),'ai84-response-'));
   try {
     const reply = path.join(dir,'response.txt'), history = path.join(dir,'history.json'), out = path.join(dir,'out');
@@ -100,6 +100,7 @@ async function publish(calc, benchDir, text, updateMenu) {
     }
     // The foreground bench session owns these two names on the provisioned calculator.
     // Other installed calculator programs are never transferred here.
+    await ensureNormal();
     await sendProgram(calc,path.join(out,'AIMSG.8xp'),'AIMSG',benchDir);
     if (updateMenu) await sendProgram(calc,path.join(out,'AI84.8xp'),'AI84',benchDir);
     console.log('AI84 response ready. On TI: PRGM > TI-Basic > EXEC > AIMSG > ENTER.');
@@ -111,13 +112,24 @@ function createLinkHandler(benchDir) {
   const request = fs.existsSync(headerFile) ? fs.readFileSync(headerFile) : undefined;
   const refs = templates(fs.readFileSync(path.join(refsDir,'marker.bmp')), request);
   if (request && actionFor(request,refs)!=='setup') throw Error('Request reference lacks the AI84 handoff signature.');
+  const marker = fs.readFileSync(path.join(refsDir,'marker.bmp'));
+  const { normalScreen } = require('./stock-preview.cjs');
   return async function handle(calc,bmp) {
+    const ensureNormal = async () => {
+      if (!normalScreen(await require('./calculator.cjs').captureScreen(calc),marker))
+        throw Error('Normal calculator status could not be verified.');
+    };
+    if (!normalScreen(bmp,marker)) return false;
     const action = actionFor(bmp,refs);
     if (!action) return false;
+    // The viewer handles its continuation markers inside one USB session.
+    if (action.startsWith('preview-')) return false;
     let prompt = '', message, updated = false;
     try {
       if (action==='ask') prompt = await decode(await readString(calc));
-      message = await dispatch(action,prompt,{bench:benchDir});
+      message = action === 'take-photo'
+        ? await require('./stock-preview.cjs').preview(calc, benchDir, refs)
+        : await dispatch(action,prompt,{bench:benchDir});
       if (!message) throw Error('The accessory returned an empty response.');
       if (action==='ask' || (action==='ask-photo' && !/^(Take a photo first|Set the bench Gateway key|Saved photo supports)/.test(message))) {
         await appendHistory(action==='ask' ? prompt : 'Solve my saved photo',message);
@@ -126,9 +138,10 @@ function createLinkHandler(benchDir) {
     } catch (error) {
       // Keep the physical display readable and avoid copying command-line context.
       const first = String(error.message || error).split('\n')[0];
+      console.warn('AI84 action failed:', action, /^TI variable read failed, status 0x[0-9a-f]+$/.test(first) ? first : 'see AIMSG');
       message = first.startsWith('Command failed:') ? 'Bench command failed. Check the Mac connection and retry.' : first;
     }
-    await publish(calc,benchDir,message,updated);
+    await publish(calc,benchDir,message,updated,ensureNormal);
     return true;
   };
 }
