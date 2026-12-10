@@ -4,6 +4,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const delay = require('node:timers/promises').setTimeout;
 const { promisify } = require('node:util');
 const { readString } = require('./ai84-read-string.cjs');
 const { readHistory, appendHistory } = require('./ai84-history.cjs');
@@ -68,10 +69,12 @@ function actionFor(bmp, refs) {
   const row = inkRow(bmp,7);
   for (const [col,glyph] of Object.entries(refs.digits)) if (row.equals(glyph)) return ACTIONS[col];
 }
-const uvArgs = ['run','--offline','--no-project','--with','tivars','python'];
+const venvPython = path.resolve(__dirname, '../../.venv/bin/python');
+const python = process.env.AI84_PYTHON || (fs.existsSync(venvPython) ? venvPython : 'uv');
+const uvArgs = python === 'uv' ? ['run','--offline','--no-project','--with','tivars','python'] : [];
 async function decode(tokens) {
   const script = 'from tivars import TIString; import sys; print(TIString(data=bytes.fromhex(sys.argv[1])).string()[1:-1],end="")';
-  const { stdout } = await run('uv',[...uvArgs,'-c',script,tokens.toString('hex')],{timeout:15000});
+  const { stdout } = await run(python,[...uvArgs,'-c',script,tokens.toString('hex')],{timeout:15000});
   return stdout;
 }
 async function sendProgram(calc, file, expectedName, benchDir) {
@@ -90,7 +93,7 @@ async function publish(calc, benchDir, text, updateMenu, ensureNormal) {
     for (;;) {
       await fsp.writeFile(history,JSON.stringify(entries),{mode:0o600});
       try {
-        await run('uv',[...uvArgs,path.join(benchDir,'build_ai84.py'),'--linked','--out',out,
+        await run(python,[...uvArgs,path.join(benchDir,'build_ai84.py'),'--linked','--out',out,
                         '--history',history,'--response',reply],{cwd:benchDir,timeout:30000});
         break;
       } catch (e) {
@@ -142,6 +145,16 @@ function createLinkHandler(benchDir) {
       message = first.startsWith('Command failed:') ? 'Bench command failed. Check the Mac connection and retry.' : first;
     }
     await publish(calc,benchDir,message,updated,ensureNormal);
+    if (action === 'take-photo' && /^(Photo saved\.|Camera cancelled\.|Camera closed)/.test(message)) {
+      // Reopen the existing menu only if the calculator still shows a known
+      // camera handoff. Do not send keys if the user has moved elsewhere.
+      const current = await require('./calculator.cjs').captureScreen(calc);
+      const handoff = normalScreen(current,marker) && actionFor(current,refs);
+      if (handoff === 'take-photo' || (handoff && handoff.startsWith('preview-'))) {
+        const keys = [0x8e, 0xc6, 0xda, 0x9a, 0xa2, 0x96, 0x92, 5];
+        for (const key of keys) { await calc.pressKey(key); await delay(70); }
+      }
+    }
     return true;
   };
 }

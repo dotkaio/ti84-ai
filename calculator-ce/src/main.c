@@ -193,6 +193,12 @@ static void showResponse(bool canScroll) {
     }
 }
 
+enum { CameraTimeoutSeconds = 10 };
+
+static bool cameraExpired(clock_t start) {
+    return (unsigned long)(clock() - start) >= CameraTimeoutSeconds * CLOCKS_PER_SEC;
+}
+
 typedef struct {
     size_t remaining;
     clock_t start;
@@ -206,7 +212,7 @@ static unsigned char readCamera(uint8_t *out, uint8_t wanted, uint8_t *actual, v
     *actual = 0;
     while (*actual < target) {
         serviceUsb();
-        if (!connected || (unsigned long)(clock() - reader->start) >= 25 * CLOCKS_PER_SEC) {
+        if (!connected || cameraExpired(reader->start)) {
             reader->failed = true;
             return PJPG_STREAM_READ_ERROR;
         }
@@ -233,7 +239,9 @@ static bool cameraHeader(CameraReader *reader) {
     size_t sent = 0, used = 0;
     char line[48];
     bool overflow = false;
-    while (connected && (unsigned long)(clock() - reader->start) < 20 * CLOCKS_PER_SEC) {
+    while (connected && !cameraExpired(reader->start)) {
+        uint8_t key = os_GetCSC();
+        if (key == sk_Clear || (!reader->key && key == sk_Enter)) reader->key = key;
         serviceUsb();
         if (!connected) return false;
         if (sent < sizeof request - 1) {
@@ -278,31 +286,54 @@ static bool cameraPreview(void) {
         palette[c] = gfx_RGBTo1555(r, g, b);
     }
     gfx_SetPalette(palette, sizeof palette, 0);
-    drawFrame("Take Picture", "ENTER take picture    CLEAR cancel");
-    printLine("Opening camera...", 94);
-    bool capture = false, error = false, displayed = false;
-    while (connected) {
+    gfx_FillScreen(0);
+    gfx_SetTextScale(1, 1);
+    gfx_SetTextFGColor(255);
+    gfx_SetTextBGColor(0);
+    gfx_PrintStringXY("Opening camera...", 94, 108);
+    gfx_PrintStringXY("CLEAR cancel", 12, 227);
+    const clock_t started = clock();
+    bool capture = false, error = false, displayed = false, unfinished = false;
+    while (connected && !cameraExpired(started)) {
         CameraReader reader = {0};
-        reader.start = clock();
-        if (!cameraHeader(&reader)) { error = true; break; }
+        reader.start = started;
+        if (!cameraHeader(&reader)) { unfinished = cameraExpired(started); error = !unfinished; break; }
         bool decoded = view_decode(sprite.pixels, readCamera, &reader);
         // Drain the JPEG before sending another serial command.
         uint8_t discard[128], count;
         while (reader.remaining && !reader.failed)
             readCamera(discard, sizeof discard, &count, &reader);
         if (!decoded || reader.failed || reader.previous != 0xff || reader.last != 0xd9) {
+            unfinished = reader.remaining > 0;
             error = true;
             break;
         }
-        if (reader.key == sk_Clear) break;
+        if (reader.key == sk_Clear || cameraExpired(started)) break;
         if (displayed && reader.key == sk_Enter) { capture = true; break; }
-        gfx_ScaledSprite_NoClip((const gfx_sprite_t *)&sprite, 32, 28, 2, 2);
+        gfx_SetDrawBuffer();
+        gfx_ScaledSprite_NoClip((const gfx_sprite_t *)&sprite, 0, 0, 2, 2);
+        gfx_SetColor(0);
+        gfx_FillRectangle(0, 224, 320, 16);
+        gfx_SetTextFGColor(255);
+        gfx_SetTextBGColor(0);
+        gfx_PrintStringXY("CLEAR cancel", 8, 228);
+        gfx_PrintStringXY("ENTER capture", 224, 228);
+        gfx_SwapDraw();
         displayed = true;
         uint8_t key = os_GetCSC();
         if (key == sk_Clear) break;
         if (key == sk_Enter) { capture = true; break; }
     }
+    gfx_Wait();
+    gfx_SetDrawScreen();
     gfx_SetDefaultPalette(gfx_8bpp);
+    if (unfinished && connected) {
+        // A cut-off JPEG is no longer framed. Do not send commands into it.
+        connected = false;
+        srl_Close(&serial);
+        status = "Reconnect XIAO USB";
+    }
+    if (cameraExpired(started)) return false;
     if (error || !connected) {
         strcpy(response, connected ? "Camera frame unavailable. Check USB." : "XIAO disconnected.");
         showResponse(false);

@@ -1,1 +1,4 @@
 platformio==6.2.0
+pyserial==3.5
+Pillow==13.0.0
+tivars==1.1.1

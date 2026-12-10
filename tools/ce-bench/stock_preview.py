@@ -8,7 +8,7 @@ from tivars.types.picture import RGBPalette
 
 def preview_frame(image):
     size = (266, 165)
-    frame = ImageOps.contain(image.convert("RGB"), size, Image.Resampling.LANCZOS)
+    frame = ImageOps.fit(image.convert("RGB"), size, Image.Resampling.LANCZOS)
     y, cb, cr = frame.convert("YCbCr").split()
     # Lift dim paper and compensate for the uneven lighting of close-up pages.
     # Limit local gain so blank or noisy frames remain stable.
@@ -20,7 +20,7 @@ def preview_frame(image):
         y = Image.blend(y, tone, 0.8)
     y = ImageChops.add(y, detail.point(lambda p: 128 + 3 * (p - 128)), offset=-128)
     enhanced = Image.merge("YCbCr", (y, cb, cr)).convert("RGB")
-    return ImageOps.pad(enhanced, size, color="black", method=Image.Resampling.NEAREST)
+    return enhanced
 
 
 def palette_indices(frame, colors):
@@ -69,9 +69,9 @@ def handoff(label, column, message):
 
 def build_viewer(slot, name, dest):
     draw = [f"RecallPic Pic{slot}", "TextColor(BLACK)",
-            'Text(4,4,"ENTER capture   CLEAR cancel")', "DispGraph"]
+            'Text(151,4,"ENTER capture   CLEAR cancel")', "DispGraph"]
     poll = ["getKey", "If Ans=105", "Goto OK", "If Ans=45", "Goto NO"]
-    lines = ["If Ans=2", "Goto HD", "If Ans=1", "Goto B"]
+    lines = ["If Ans=1", "Goto B"]
     for label, following in [("A", "NX"), ("B", "NY")]:
         lines += ["Lbl " + label, *draw]
         # Poll through an odd clock second and into the following even second.
@@ -81,12 +81,6 @@ def build_viewer(slot, name, dest):
             lines += ["Lbl " + target, *poll, "If fPart(startTmr/2)" + condition,
                       "Goto " + target]
         lines += ["Goto " + following]
-    # Give the final image the same physical shutter controls as earlier frames,
-    # then use an OS menu so either the keypad or USB can confirm the held shot.
-    lines += ["Lbl HD", *draw]
-    for label, condition in [("H0", "=0"), ("H1", ">0")]:
-        lines += ["Lbl " + label, *poll, "If fPart(startTmr/2)" + condition, "Goto " + label]
-    lines += ['Menu("SAVE CAMERA FRAME","Save frame",OK,"Cancel",NO)']
     lines += handoff("NX", 8, "Live camera")
     lines += handoff("NY", 11, "Live camera")
     lines += handoff("OK", 9, "Capture frame")

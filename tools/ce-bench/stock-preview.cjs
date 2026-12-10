@@ -1,11 +1,14 @@
 'use strict';
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const run = promisify(require('node:child_process').execFile);
 const delay = require('node:timers/promises').setTimeout;
+const { performance } = require('node:perf_hooks');
+const PREVIEW_TIMEOUT_MS = 10_000;
 const { readVariable, receive } = require('./ai84-read-string.cjs');
 const { dispatch } = require('./ai84-dispatch.cjs');
 
@@ -100,22 +103,29 @@ async function preview(calc, bench, refs) {
   async function requireState(expected) {
     if (await state() !== expected) throw Error('Camera screen changed. Reopen Take Picture.');
   }
+  let deadline = performance.now() + 25_000; // bounded startup before first image
+  const timeLeft = () => Math.max(0, Math.floor(deadline - performance.now()));
   await requireState('take-photo');
   const names = await directory(calc);
   const slot = Array.from({length:10}, (_,i)=>i).find(i=>!names.has('PIC'+i));
   if (slot === undefined) throw Error('Camera preview needs one unused Pic slot.');
-  const viewer = 'AICAMV4'+slot;
+  const viewer = 'AICAMV5'+slot;
   const temp = await fs.mkdtemp(path.join(os.tmpdir(),'ai84-view-'));
   const jpeg = path.join(temp,'last-photo.jpg'), pic = path.join(temp,'frame.8ci');
   const program = path.join(temp,viewer+'.8xp');
-  let expected = 'take-photo', first = true, phase = 0, framesShown = 0;
+  let expected = 'take-photo', first = true, phase = 0, sessionEntry;
+  let result = 'Camera closed after inactivity.';
+  const localPython = path.resolve(bench, '../../.venv/bin/python');
   try {
-    for (;;) {
-      await dispatch('take-photo','',{directory:temp,bench});
-      const args = ['run','--offline','--no-project','--with','pillow','--with','tivars','python',
+    while (timeLeft() > 0) {
+      await dispatch('take-photo','',{directory:temp,bench,timeoutMs:Math.max(1,timeLeft())});
+      if (!timeLeft()) break;
+      const python = process.env.AI84_PYTHON || (existsSync(localPython) ? localPython : 'uv');
+      const args = [...(python === 'uv' ? ['run','--offline','--no-project','--with','pillow','--with','tivars','python'] : []),
         path.join(bench,'stock_preview.py'), String(slot), jpeg, pic];
       if (first) args.push('--viewer',program);
-      await run('uv',args,{timeout:15000});
+      await run(python,args,{timeout:Math.max(1,timeLeft())});
+      if (!timeLeft()) break;
       await requireState(expected);
       const picture = tifiles.parseFile(new Uint8Array(await fs.readFile(pic)));
       const entry = picture.entries[0];
@@ -133,15 +143,18 @@ async function preview(calc, bench, refs) {
           await calc.sendFile(file);
         }
       }
+      if (!timeLeft()) break;
       await sendPicture(calc,entry,slot);
+      sessionEntry = entry;
       await requireState(expected);
+      if (!timeLeft()) break;
       // Enter the explicit program token and name on the idle handoff screen.
       // TI BASIC Stop returns to the home prompt before these keys are sent.
-      // Hold the sixth displayed frame for the shutter, limiting archive writes.
-      const hold = ++framesShown >= 6;
-      const keys = [0x8e + (hold ? 2 : phase), 0xc6, 0xda,...Array.from(viewer,c=>/\d/.test(c) ? 0x8e+Number(c) : 0x9a+c.charCodeAt(0)-65),5];
+      const keys = [0x8e + phase, 0xc6, 0xda,...Array.from(viewer,c=>/\d/.test(c) ? 0x8e+Number(c) : 0x9a+c.charCodeAt(0)-65),5];
       for (const key of keys) { await calc.pressKey(key); await delay(70); }
-      const deadline = Date.now()+(hold ? 120000 : 20000);
+      if (first) deadline = performance.now() + PREVIEW_TIMEOUT_MS;
+      // A running TI-BASIC viewer exits by itself after its short frame window.
+      // Wait briefly for that handoff even if the session expires mid-frame.
       let next;
       do {
         await delay(120);
@@ -151,21 +164,33 @@ async function preview(calc, bench, refs) {
         try { current = await state(); } catch { continue; }
         if (current === 'preview-save' || current === 'preview-cancel' ||
             current === (phase ? 'preview-next-alt' : 'preview-next')) { next=current; break; }
-      } while (Date.now()<deadline);
-      if (!next) throw Error('Camera viewer did not return a frame acknowledgement.');
+      } while (performance.now() < deadline + 2500);
+      if (!next) {
+        if (!timeLeft()) break;
+        throw Error('Camera viewer did not return a frame acknowledgement.');
+      }
       first = false;
       if (next.startsWith('preview-next')) { expected = next; phase ^= 1; continue; }
       const captured = next === 'preview-save';
+      if (captured && !timeLeft()) break;
       if (captured) await savePhoto(jpeg);
+      result = captured ? 'Photo saved. Choose Ask about photo to use this frame.' : 'Camera cancelled.';
+      break;
+    }
+  } catch (error) {
+    if (timeLeft()) throw error;
+  } finally {
+    if (sessionEntry) {
       try {
-        if (!await removeSessionPicture(calc, slot, entry.data)) {
+        if (!await removeSessionPicture(calc, slot, sessionEntry.data)) {
           console.warn('AI84 left the calculator picture in place because its contents changed.');
         }
       } catch {
         console.warn('AI84 could not confirm cleanup of the calculator picture.');
       }
-      return captured ? 'Photo saved. Choose Ask about photo to use this frame.' : 'Camera cancelled.';
     }
-  } finally { await fs.rm(temp,{recursive:true,force:true}); }
+    await fs.rm(temp,{recursive:true,force:true});
+  }
+  return result;
 }
 module.exports = { preview, normalScreen, directory, sendPicture, removeSessionPicture };

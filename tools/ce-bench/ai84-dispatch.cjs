@@ -158,7 +158,7 @@ async function dispatch(action, prompt = '', options = {}) {
   const python = options.python || process.env.AI84_PYTHON || (existsSync(venv) ? venv : 'python3');
   const value = await run(python, ['-c', serialAdapter], JSON.stringify({
     action, command, port: options.port || process.env.AI84_XIAO_PORT
-  }), 200000);
+  }), options.timeoutMs ?? 200000);
   if (action !== 'take-photo') return value;
   await fs.mkdir(path.dirname(photo), { recursive: true, mode: 0o700 });
   const temp = photo + '.' + randomUUID();

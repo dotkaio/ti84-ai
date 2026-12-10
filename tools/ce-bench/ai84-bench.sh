@@ -7,7 +7,11 @@ if [[ "${1:-}" == "--install" ]]; then
   history_file="$HOME/Library/Application Support/AI84/history.json"
   args=()
   if [[ -f "$history_file" ]]; then args=(--history "$history_file"); fi
-  uv run --no-project --with tivars --with pillow python build_ai84.py --out "$build_dir" --linked "${args[@]}"
+  if [[ -x ../../.venv/bin/python ]]; then
+    ../../.venv/bin/python build_ai84.py --out "$build_dir" --linked "${args[@]}"
+  else
+    uv run --no-project --with tivars --with pillow python build_ai84.py --out "$build_dir" --linked "${args[@]}"
+  fi
   node ai84-shortcut.cjs --install "$build_dir"
 fi
 if [[ "${1:-}" == "--menu-only" ]]; then
