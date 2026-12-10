@@ -36,3 +36,31 @@ Texas Instruments lists [OS 5.8.5 for the TI-84 Plus CE Python](https://educatio
 4. Run the phone hotspot end-to-end test last.
 
 See [the reproducible Mac bench workflow](../tools/ce-bench/README.md) and the [external adapter schematic](TI-84-XIAO-OTG.drawio).
+
+## 2026-12-10 — native rebuild and UI verification
+
+Rebuilt TIAICE with the user's downloaded toolchain at
+`/Users/kaioferraz/Documents/Projects/toolchain/CEdev`, source version
+`v15.0-29-g7643f1a7`. The C runtime/tools/libraries were newly built; compiler
+and binutils bootstrap details are in [the native client README](../calculator-ce/README.md).
+
+| Check | Result | Evidence / limit |
+| --- | --- | --- |
+| Native build | Pass | 15,238-byte TIAICE.8xp; same-toolchain prior-source baseline 18,610 bytes. |
+| Program and runtime transfer | Pass | TIAICE and USBDRVCE read back byte-for-byte; LibLoad, GRAPHX and SRLDRVCE already matched. |
+| Direct launch storage | Fixed | TIAICE now transfers to RAM, compatible with the connected regular CE's OS 5.1.5 archive restrictions. |
+| Native UI rendering | Pass on real calculator | Temporary native probe rendered five production UI screens and saved the real framebuffer. Test-only sample inputs; no USB or AI functions in the probe. |
+| UI cleanup | Pass | Test program, launcher and capture AppVar matched saved byte/hash claims before deletion; calculator returned to home. |
+| Request/timer regressions | Pass on host | Twelve checks with USB/key/clock shims and sanitizers; cancellation/late-response isolation, bounds, sync and silent ten-second timeout. |
+| JPEG rendering equivalence | Pass on host | 64 fixture cases match the previous decoder, including output pixels, failures and buffer guards. |
+| Native camera-to-AI | Not verified in this run | XIAO was not enumerated on the Mac. Source retains preview, shutter command 5, and automatic AI submission; actual accessory transport must still be exercised. |
+
+Final artifact SHA-256: `0cf1e6223e8553b49e0b324a77a6b6d67872a781aca3256583e4f234ad1d0098`.
+Production main.c SHA-256 used for the UI capture:
+`61d58147a68f7310b950b7022fb3cea64c382c075b2e2152c1d839c6f4e999f4`.
+[Capture metadata](assets/native-ui/capture-info.json) records the five framebuffer
+payloads. The response text in those screenshots is deterministic test text,
+not a live AI response.
+
+The renderer removes repeated coordinate divisions using a 513-byte horizontal
+edge cache. This has not been benchmarked on the eZ80; no frame-rate claim is made.

@@ -1,0 +1,22 @@
+{
+  "appvar": "CU7DBB19",
+  "session": "D386543E",
+  "source_sha256": "61d58147a68f7310b950b7022fb3cea64c382c075b2e2152c1d839c6f4e999f4",
+  "payload_bytes": 18656,
+  "payload_sha256": "cac1ef98eca9956327a7e8dc79cc62452e2d9a9c6c40f2050a6fe2c669d4ede1",
+  "frame_bytes": [
+    3937,
+    3725,
+    3580,
+    3098,
+    4234
+  ],
+  "screens": [
+    "menu_take_photo",
+    "settings_gateway",
+    "question_input",
+    "short_answer",
+    "paged_answer"
+  ],
+  "capture_kind": "actual calculator framebuffer, test-only deterministic inputs"
+}

@@ -3,7 +3,6 @@
 #include <srldrvce.h>
 #include <tice.h>
 #include <stdbool.h>
-#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -11,11 +10,13 @@ enum { PromptLimit = 240, ResponseWidth = 16, ResponseRows = 5 };
 static srl_device_t serial;
 static usb_device_t pendingDevice;
 static uint8_t serialBuffer[512];
-static bool connected, discardingCamera;
+static bool connected, discardingCamera, discardingReply, needsHandshake = true;
+static bool exchangeCancelled;
 static clock_t cleanupStarted;
 static void serviceCameraCleanup(void);
+static void serviceReplyCleanup(void);
 static char response[ResponseWidth * ResponseRows + 1];
-static const char *status = "Connect XIAO with a USB OTG cable";
+static const char *status = "Connect XIAO with USB OTG";
 
 static usb_error_t usbEvent(usb_event_t event, void *data, usb_callback_data_t *context) {
     usb_error_t error = srl_UsbEventCallback(event, data, context);
@@ -29,6 +30,8 @@ static usb_error_t usbEvent(usb_event_t event, void *data, usb_callback_data_t *
         if (connected && data == serial.dev) {
             connected = false;
             discardingCamera = false;
+            discardingReply = false;
+            needsHandshake = true;
             srl_Close(&serial);
             status = "USB disconnected";
         }
@@ -39,12 +42,14 @@ static usb_error_t usbEvent(usb_event_t event, void *data, usb_callback_data_t *
 static void serviceUsb(void) {
     usb_HandleEvents();
     serviceCameraCleanup();
+    serviceReplyCleanup();
     if (!pendingDevice) return;
     usb_device_t device = pendingDevice;
     pendingDevice = NULL;
     usb_RefDevice(device);
     if (srl_Open(&serial, device, serialBuffer, sizeof serialBuffer, SRL_INTERFACE_ANY, 115200) == SRL_SUCCESS) {
         connected = true;
+        needsHandshake = true;
         // Native Arduino USB CDC requires DTR asserted before sending data.
         const usb_control_setup_t lineState = {0x21, 0x22, 3, 0, 0};
         if (usb_DefaultControlTransfer(device, &lineState, NULL, 3, NULL) != USB_SUCCESS) {
@@ -53,47 +58,115 @@ static void serviceUsb(void) {
         }
     }
     usb_UnrefDevice(device);
-    status = connected ? "XIAO connected over USB" : "Could not open XIAO USB";
+    status = connected ? "USB connected" : "Could not open XIAO USB";
+}
+
+// One request at a time. A cancelled/timed-out reply is drained in the menu;
+// it must never become the answer to a later request. A PING on every new USB
+// connection is a barrier after any request still running on the accessory.
+static struct {
+    char request[PromptLimit + 16];
+    char line[sizeof response + 7];
+    size_t length, sent, used;
+    bool overflow, sync;
+} reply;
+
+static int pollReply(char *result) {
+    static const char prefix[] = "TIAI/1 ";
+    if (reply.sent < reply.length) {
+        int n = srl_Write(&serial, reply.request + reply.sent, reply.length - reply.sent);
+        if (n < 0) return -1;
+        reply.sent += n;
+    }
+    // Read one byte at a time so a completed line never swallows the beginning
+    // of a following frame. Bound work per poll to keep key input responsive.
+    for (unsigned i = 0; i < 64; ++i) {
+        char c;
+        int n = srl_Read(&serial, &c, 1);
+        if (n < 0) return -1;
+        if (!n) break;
+        if (c == '\r') continue;
+        if (c != '\n') {
+            if (reply.used < sizeof reply.line - 1) reply.line[reply.used++] = c;
+            else reply.overflow = true;
+            continue;
+        }
+        reply.line[reply.used] = '\0';
+        const bool valid = !reply.overflow &&
+            !strncmp(reply.line, prefix, sizeof prefix - 1);
+        const char *value = reply.line + sizeof prefix - 1;
+        reply.used = 0;
+        reply.overflow = false;
+        const bool ready = valid && !strcmp(value, "CE READY");
+        if (valid && (reply.sync ? ready : !ready)) {
+            if (result) strcpy(result, value);
+            if (reply.sync) needsHandshake = false;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void serviceReplyCleanup(void) {
+    if (!discardingReply || !connected) return;
+    if (pollReply(NULL) == 1) {
+        discardingReply = false;
+        status = "XIAO ready";
+    }
 }
 
 static bool exchange(const char *command, unsigned seconds) {
-    char request[PromptLimit + 16];
-    char line[sizeof response + 7];
-    static const char prefix[] = "TIAI/1 ";
-    const int length = snprintf(request, sizeof request, "\nTIAI %s\n", command);
-    size_t sent = 0, used = 0;
-    bool overflow = false;
+    exchangeCancelled = false;
+    if (discardingReply) {
+        strcpy(response, "Earlier request is still finishing. Please try again shortly.");
+        return false;
+    }
+    const size_t commandLength = strlen(command);
+    if (commandLength > PromptLimit + 6) {
+        strcpy(response, "Question is too long.");
+        return false;
+    }
+    memset(&reply, 0, sizeof reply);
+    memcpy(reply.request, "\nTIAI ", 6);
+    memcpy(reply.request + 6, command, commandLength);
+    reply.length = commandLength + 7;
+    reply.request[reply.length - 1] = '\n';
+    reply.sync = !strcmp(command, "PING");
     response[0] = '\0';
     const clock_t start = clock();
     while (connected && (unsigned long)(clock() - start) < seconds * CLOCKS_PER_SEC) {
         serviceUsb();
         if (!connected) break;
-        if (sent < (size_t)length) {
-            int written = srl_Write(&serial, request + sent, (size_t)length - sent);
-            if (written < 0) break;
-            sent += written;
-        }
-        char chunk[64];
-        int count = srl_Read(&serial, chunk, sizeof chunk);
-        if (count < 0) break;
-        for (int i = 0; i < count; ++i) {
-            if (chunk[i] == '\n') {
-                line[used] = '\0';
-                if (!overflow && strncmp(line, prefix, sizeof prefix - 1) == 0) {
-                    strcpy(response, line + sizeof prefix - 1);
-                    return true;
-                }
-                used = 0;
-                overflow = false;
-            } else if (used < sizeof line - 1) {
-                line[used++] = chunk[i];
-            } else {
-                overflow = true;
-            }
-        }
+        const int result = pollReply(response);
+        if (result == 1) { status = "XIAO ready"; return true; }
+        if (result < 0) break;
+        if (os_GetCSC() == sk_Clear) { exchangeCancelled = true; break; }
     }
-    strcpy(response, connected ? "USB response timed out" : "USB disconnected");
+    // A PING has no user operation to protect. A retry can safely delimit a
+    // partial PING, and duplicate CE READY replies are filtered by pollReply.
+    discardingReply = connected && reply.sent != 0 && !reply.sync;
+    if (discardingReply) status = "Finishing earlier request";
+    else if (connected && reply.sync) status = "Check XIAO CE firmware";
+    strcpy(response, !connected ? "USB disconnected. Reconnect XIAO and try again." :
+           reply.sync ? "XIAO did not answer. Use CE firmware, then reconnect USB." :
+           "No reply yet. CLEAR returns to the menu. The request is still pending.");
     return false;
+}
+
+enum {
+    UiBackground = 16, UiInk, UiMuted, UiLine, UiAccent, UiWhite, UiSuccess, UiHeader
+};
+
+static void setUiPalette(void) {
+    static const uint16_t colors[] = {
+        gfx_RGBTo1555(245, 247, 250), gfx_RGBTo1555(22, 35, 49),
+        gfx_RGBTo1555(78, 94, 110), gfx_RGBTo1555(214, 223, 230),
+        gfx_RGBTo1555(0, 96, 128), gfx_RGBTo1555(255, 255, 255),
+        gfx_RGBTo1555(16, 132, 84), gfx_RGBTo1555(16, 38, 56)
+    };
+    gfx_SetPalette(colors, sizeof colors, UiBackground);
+    // GraphX defaults this to 255, which would hide white camera labels.
+    gfx_SetTextTransparentColor(254);
 }
 
 static void printLine(const char *value, int y) {
@@ -101,35 +174,85 @@ static void printLine(const char *value, int y) {
 }
 
 static void drawFrame(const char *title, const char *footer) {
-    gfx_FillScreen(255);
-    gfx_SetTextFGColor(0);
-    gfx_SetTextBGColor(255);
+    gfx_FillScreen(UiBackground);
+    gfx_SetColor(UiHeader);
+    gfx_FillRectangle(0, 0, 320, 45);
+    gfx_SetTextFGColor(UiWhite);
+    gfx_SetTextBGColor(UiHeader);
     gfx_SetTextScale(2, 2);
+    if (gfx_GetStringWidth(title) > 296) gfx_SetTextScale(1, 1);
     printLine(title, 12);
     gfx_SetTextScale(1, 1);
-    printLine(footer, 222);
+    gfx_SetColor(UiLine);
+    gfx_FillRectangle(12, 215, 296, 1);
+    gfx_SetTextFGColor(UiMuted);
+    gfx_SetTextBGColor(UiBackground);
+    printLine(footer, 225);
+    gfx_SetTextFGColor(UiInk);
 }
 
-static const char *const menu[] = {
-    "Ask a question", "Reply", "Take Picture", "Previous answer",
-    "Connect Wi-Fi", "Configure Wi-Fi and Gateway", "Disconnect Wi-Fi"
-};
-static const uint8_t menuCount = sizeof menu / sizeof menu[0];
-
-static void drawMenu(uint8_t selected) {
-    drawFrame("TI-84 AI", "UP/DOWN  ENTER select  CLEAR exit");
-    printLine(status, 42);
-    for (uint8_t i = 0; i < menuCount; ++i) {
-        const int y = 62 + i * 21;
-        const bool active = i == selected;
-        if (active) {
-            gfx_SetColor(0);
-            gfx_FillRectangle(8, y, 304, 19);
+// Pixel-based wrapping also handles long status messages and unbroken tokens.
+static void printWrapped(const char *value, int y, int bottom, int step) {
+    while (*value && y < bottom) {
+        char row[49];
+        size_t used = 0, word = 0;
+        unsigned width = 0;
+        while (value[used] && value[used] != '\n' && used < sizeof row - 1) {
+            const unsigned next = gfx_GetCharWidth(value[used]);
+            if (width + next > 292) break;
+            width += next;
+            row[used] = value[used];
+            if (value[used++] == ' ') word = used;
         }
-        gfx_SetTextFGColor(active ? 255 : 0);
-        gfx_SetTextBGColor(active ? 0 : 255);
-        gfx_PrintStringXY(menu[i], 16, y + 5);
+        if (value[used] && value[used] != '\n' && word) used = word;
+        if (!used && *value != '\n') used = 1;
+        memcpy(row, value, used);
+        row[used] = '\0';
+        printLine(row, y);
+        value += used;
+        if (*value == '\n') ++value;
+        while (*value == ' ') ++value;
+        y += step;
     }
+}
+
+static const char *const actionTitles[] = {
+    "Ask a question", "Reply", "Take photo", "Last answer",
+    "Connect Wi-Fi", "Wi-Fi & gateway", "Disconnect Wi-Fi"
+};
+
+static void drawStatus(void) {
+    gfx_SetColor(UiBackground);
+    gfx_FillRectangle(0, 45, 320, 22);
+    gfx_SetColor(connected && !discardingReply ? UiSuccess : UiMuted);
+    gfx_FillRectangle(12, 54, 5, 5);
+    gfx_SetTextScale(1, 1);
+    gfx_SetTextFGColor(UiMuted);
+    gfx_SetTextBGColor(UiBackground);
+    gfx_PrintStringXY(status, 24, 52);
+}
+
+static void drawMenuRow(uint8_t row, bool active, bool settings) {
+    const int y = 72 + row * 28;
+    const uint8_t bg = active ? UiAccent : UiBackground;
+    gfx_SetColor(bg);
+    gfx_FillRectangle(8, y, 304, 24);
+    gfx_SetTextFGColor(active ? UiWhite : UiInk);
+    gfx_SetTextBGColor(bg);
+    gfx_PrintStringXY("", 18, y + 8);
+    gfx_PrintChar('1' + row);
+    gfx_PrintStringXY(!settings && row == 4 ? "Settings" :
+                      actionTitles[settings ? row + 4 : row], 40, y + 8);
+    if (active) gfx_PrintStringXY(">", 297, y + 8);
+}
+
+static void drawMenu(uint8_t selected, bool settings) {
+    drawFrame(settings ? "Settings" : "CalculatorGPT",
+              settings ? "1-3 select  ENTER open  CLEAR back" :
+                         "1-5 select  ENTER open  CLEAR exit");
+    drawStatus();
+    for (uint8_t i = 0; i < (settings ? 3 : 5); ++i)
+        drawMenuRow(i, i == selected, settings);
 }
 
 static char promptCharacter(uint8_t key, bool alpha) {
@@ -157,12 +280,22 @@ static bool readPrompt(char *prompt, bool reply) {
     bool alpha = true;
     prompt[0] = '\0';
     while (connected) {
-        drawFrame(reply ? "Reply" : "Ask a question", "ALPHA mode  DEL erase  ENTER send  CLEAR back");
-        printLine(alpha ? "ABC (use the green key labels)" : "123 and math operators", 42);
-        for (size_t i = 0; i < length; i += 40) {
-            char row[41];
-            snprintf(row, sizeof row, "%.40s", prompt + i);
-            printLine(row, 68 + (i / 40) * 18);
+        drawFrame(reply ? "Reply" : "Ask a question", "ALPHA mode  DEL erase  ENTER send");
+        gfx_SetTextFGColor(UiMuted);
+        printLine(alpha ? "ABC input   CLEAR back" : "123 + math   CLEAR back", 54);
+        gfx_SetColor(UiWhite);
+        gfx_FillRectangle(8, 72, 304, 134);
+        gfx_SetTextFGColor(UiInk);
+        gfx_SetTextBGColor(UiWhite);
+        // 36 characters fit even when every glyph is eight pixels wide.
+        for (size_t i = 0; i <= length; i += 36) {
+            char row[37];
+            size_t count = length - i;
+            if (count > 36) count = 36;
+            memcpy(row, prompt + i, count);
+            row[count] = '\0';
+            gfx_PrintStringXY(row, 16, 80 + (i / 36) * 18);
+            if (count < 36) gfx_PrintChar('_');
         }
         uint8_t key = 0;
         while (connected && !(key = os_GetCSC())) serviceUsb();
@@ -182,25 +315,30 @@ static bool readPrompt(char *prompt, bool reply) {
 static void showResponse(bool canScroll) {
     for (;;) {
         const bool page = canScroll && strlen(response) == ResponseWidth * ResponseRows;
-        drawFrame("Result", page ? "UP/DOWN scroll   CLEAR or ENTER back" : "CLEAR or ENTER back");
+        drawFrame("Answer", page ? "UP/DOWN scroll   ENTER or CLEAR back" : "ENTER or CLEAR back");
         if (page) {
             gfx_SetTextScale(2, 2);
             for (int i = 0; i < ResponseRows; ++i) {
                 char row[ResponseWidth + 1];
-                snprintf(row, sizeof row, "%.16s", response + i * ResponseWidth);
-                printLine(row, 50 + i * 29);
+                memcpy(row, response + i * ResponseWidth, ResponseWidth);
+                row[ResponseWidth] = '\0';
+                printLine(row, 60 + i * 29);
             }
         } else {
-            printLine(response, 56);
+            printWrapped(response, 64, 200, 18);
             if (strcmp(response, "AP STARTING...") == 0) {
-                printLine("Join TI84AI from your phone or Mac.", 78);
-                printLine("Open 192.168.4.1 to configure Wi-Fi and Gateway.", 96);
+                printLine("Join TI84AI on your phone or Mac.", 100);
+                printLine("Open 192.168.4.1", 122);
+                printLine("Set up Wi-Fi and your AI gateway.", 144);
             }
         }
         uint8_t key = 0;
         while (!(key = os_GetCSC())) serviceUsb();
         if (key == sk_Clear || key == sk_Enter) return;
-        if (page && (key == sk_Up || key == sk_Down)) exchange(key == sk_Up ? "7" : "6", 5);
+        if (page && (key == sk_Up || key == sk_Down)) {
+            if (exchange(key == sk_Up ? "7" : "6", 5) || !exchangeCancelled) continue;
+            return;
+        }
     }
 }
 
@@ -393,6 +531,7 @@ static bool cameraPreview(void) {
     gfx_Wait();
     gfx_SetDrawScreen();
     gfx_SetDefaultPalette(gfx_8bpp);
+    setUiPalette();
     if (session.key == sk_Clear || (session.visible && session.expired)) return false;
     if (session.key == sk_Enter && connected) return true;
     strcpy(response, connected ? "Camera frame unavailable. Try again." : "XIAO disconnected.");
@@ -403,8 +542,9 @@ static bool cameraPreview(void) {
 static bool openMenu(void) {
     static const uint8_t keys[] = {sk_5, sk_2, sk_4, sk_6, sk_Enter};
     uint8_t matched = 0;
-    drawFrame("TI-84 AI", "CLEAR exit");
-    printLine("Press 5246 then ENTER to open the AI menu.", 70);
+    drawFrame("CalculatorGPT", "CLEAR exit");
+    printLine("Enter 5246, then press ENTER.", 80);
+    printLine("Camera, questions and answers.", 104);
     for (;;) {
         uint8_t key = os_GetCSC();
         if (!key) continue;
@@ -421,35 +561,56 @@ static void runSelection(uint8_t selected) {
     static const char *const commands[] = {"ASK", "REPLY", "5", "9", "1", "3", "2"};
     char command[PromptLimit + 8];
     if (!connected) {
-        strcpy(response, "Connect XIAO over USB first.");
+        strcpy(response, "Connect XIAO with a USB OTG data cable, then try again.");
+        showResponse(false);
+        return;
+    }
+    if (discardingReply) {
+        strcpy(response, "Earlier request is still finishing. Please try again shortly.");
         showResponse(false);
         return;
     }
     if (!waitForCameraCleanup()) return;
+    if (needsHandshake) {
+        drawFrame("Connecting", "CLEAR back");
+        printLine("Checking XIAO...", 84);
+        if (!exchange("PING", 8)) {
+            if (!exchangeCancelled) showResponse(false);
+            return;
+        }
+    }
     if (selected == 2 && (!cameraPreview() || !waitForCameraCleanup())) return;
     if (selected < 2) {
         char prompt[PromptLimit + 1];
         if (!readPrompt(prompt, selected == 1)) return;
-        snprintf(command, sizeof command, "%s %s", commands[selected], prompt);
+        strcpy(command, commands[selected]);
+        strcat(command, " ");
+        strcat(command, prompt);
     } else {
         strcpy(command, commands[selected]);
     }
-    drawFrame(menu[selected], "Waiting for XIAO...");
+    drawFrame(actionTitles[selected], "CLEAR back");
+    printLine(selected == 2 ? "Sending photo to AI..." : "Waiting for XIAO...", 84);
     if (exchange(command, selected < 3 ? 210 : 8) && selected == 4) {
         const clock_t start = clock();
         while (strcmp(response, "READY") == 0 &&
                (unsigned long)(clock() - start) < 52 * CLOCKS_PER_SEC) {
             const clock_t pollAt = clock();
-            while (connected && (unsigned long)(clock() - pollAt) < CLOCKS_PER_SEC / 2) serviceUsb();
+            while (connected && (unsigned long)(clock() - pollAt) < CLOCKS_PER_SEC / 2) {
+                serviceUsb();
+                if (os_GetCSC() == sk_Clear) return;
+            }
             if (!exchange("POLL", 5)) break;
         }
         if (strcmp(response, "READY") == 0) strcpy(response, "Wi-Fi connection timed out");
     }
+    if (exchangeCancelled) return;
     showResponse(selected < 4);
 }
 
 int main(void) {
     gfx_Begin();
+    setUiPalette();
     if (!openMenu()) { gfx_End(); return 0; }
     if (usb_Init(usbEvent, NULL, NULL, USB_DEFAULT_INIT_FLAGS) != USB_SUCCESS) {
         strcpy(response, "Could not initialize calculator USB.");
@@ -459,15 +620,36 @@ int main(void) {
         return 1;
     }
     uint8_t selected = 0;
-    const char *lastStatus = NULL;
+    bool settings = false;
+    drawMenu(selected, settings);
+    const char *lastStatus = status;
     for (;;) {
         serviceUsb();
         const uint8_t key = os_GetCSC();
-        if (key == sk_Clear) break;
-        if (key == sk_Up) selected = (selected + menuCount - 1) % menuCount;
-        if (key == sk_Down) selected = (selected + 1) % menuCount;
-        if (key == sk_Enter) runSelection(selected);
-        if (key || status != lastStatus) drawMenu(selected);
+        const uint8_t previous = selected, count = settings ? 3 : 5;
+        if (key == sk_Clear) {
+            if (!settings) break;
+            settings = false;
+            selected = 4;
+            drawMenu(selected, settings);
+        }
+        if (key == sk_Up) selected = (selected + count - 1) % count;
+        if (key == sk_Down) selected = (selected + 1) % count;
+        static const uint8_t numberKeys[] = {sk_1, sk_2, sk_3, sk_4, sk_5};
+        bool activate = key == sk_Enter;
+        for (uint8_t i = 0; i < count; ++i) {
+            if (key == numberKeys[i]) { selected = i; activate = true; break; }
+        }
+        if (activate) {
+            if (!settings && selected == 4) { settings = true; selected = 0; }
+            else runSelection(settings ? selected + 4 : selected);
+            drawMenu(selected, settings);
+        } else if (selected != previous && key != sk_Clear) {
+            // Navigation touches only two rows, not the full 320x240 display.
+            drawMenuRow(previous, false, settings);
+            drawMenuRow(selected, true, settings);
+        }
+        if (status != lastStatus) drawStatus();
         lastStatus = status;
     }
     if (connected) srl_Close(&serial);

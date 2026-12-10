@@ -1,7 +1,8 @@
 NAME = TIAICE
-DESCRIPTION = "TI-84 Plus CE Python AI client"
+DESCRIPTION = "CalculatorGPT - photo and text AI"
 COMPRESSED = YES
-ARCHIVED = YES
+ARCHIVED = NO
 CFLAGS = -Wall -Wextra -Werror -Oz
+HAS_LIBCXX = NO
 
 include $(shell cedev-config --makefile)
