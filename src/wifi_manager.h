@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
+#include "ce_wifi_profile.h"
 #include "esp_eap_client.h"
 #include "esp_wifi.h"
 #include "config.h"
@@ -27,7 +28,8 @@ static bool portalActive = false;
 static bool debugServerStarted = false;
 static bool debugApStarted = false;
 static bool connectPending = false;
-static unsigned long connectDeadline = 0;
+static uint32_t connectStarted = 0;
+static uint32_t connectTimeout = 0;
 
 constexpr unsigned long kWifiTimeoutMs = 15000;
 constexpr unsigned long kEnterpriseTimeoutMs = 30000;
@@ -63,6 +65,20 @@ void sendJpegResponse(WebServer &server, const uint8_t *jpegData, size_t jpegLen
 
 // NVS operations
 
+// Called only after the selected AP has authenticated and supplied an address.
+// Gateway key, camera quality, debug AP and recap settings are untouched.
+bool saveConnectedPersonalCredentials(const String &ssid, const String &password) {
+    if (!prefs.begin(NVS_NAMESPACE, false)) return false;
+    const bool saved = CeWifiProfile::save(prefs, ssid, password);
+    prefs.end();
+    if (saved) {
+        savedSSID = ssid;
+        savedPass = password;
+        savedEapIdentity = "";
+    }
+    return saved;
+}
+
 void loadCredentials() {
     prefs.begin(NVS_NAMESPACE, true);
     cacheSettings(prefs.getString(NVS_KEY_SSID, ""),
@@ -72,13 +88,14 @@ void loadCredentials() {
                   prefs.getBool(NVS_KEY_DEBUGAP, DEFAULT_DEBUG_AP_ENABLED),
                   prefs.getUChar(NVS_KEY_CAMPROF, CAM_PROFILE_DEFAULT),
                   prefs.getBool(NVS_KEY_PHOTORECAP, DEFAULT_PHOTO_RECAP_ENABLED));
+    if (CeWifiProfile::load(prefs, savedSSID, savedPass)) savedEapIdentity = "";
     prefs.end();
     Serial.printf("NVS loaded: WiFi=%d gateway_key=%d enterprise=%d\n",
                   savedSSID.length() > 0, savedGatewayKey.length() > 0,
                   savedEapIdentity.length() > 0);
 }
 
-void saveSettings(const String &ssid,
+bool saveSettings(const String &ssid,
                   const String &passInput,
                   const String &gatewayKeyInput,
                   const String &eapIdentity,
@@ -91,7 +108,7 @@ void saveSettings(const String &ssid,
         (gatewayKeyInput.length() > 0) ? gatewayKeyInput : savedGatewayKey;
     const uint8_t effectiveCameraProfile = normalizeCameraProfileValue(cameraProfile);
 
-    prefs.begin(NVS_NAMESPACE, false);
+    if (!prefs.begin(NVS_NAMESPACE, false)) return false;
     prefs.putString(NVS_KEY_SSID, ssid);
     prefs.putString(NVS_KEY_PASS, effectivePass);
     prefs.putString(NVS_KEY_GATEWAY_KEY, effectiveGatewayKey);
@@ -99,7 +116,10 @@ void saveSettings(const String &ssid,
     prefs.putBool(NVS_KEY_DEBUGAP, debugApEnabled);
     prefs.putUChar(NVS_KEY_CAMPROF, effectiveCameraProfile);
     prefs.putBool(NVS_KEY_PHOTORECAP, photoRecapEnabled);
+    // An explicit web save supersedes the last calculator-selected profile.
+    const bool superseded = CeWifiProfile::supersede(prefs);
     prefs.end();
+    if (!superseded) return false;
 
     cacheSettings(ssid,
                   effectivePass,
@@ -108,6 +128,7 @@ void saveSettings(const String &ssid,
                   debugApEnabled,
                   effectiveCameraProfile,
                   photoRecapEnabled);
+    return true;
 }
 
 String getGatewayKey() { return savedGatewayKey; }
@@ -123,6 +144,14 @@ void stopConfigPortal() {
     configServer.stop();
     portalActive = false;
     Serial.println("Config portal stopped");
+}
+
+// Cancel the legacy connect poller before the calculator owns a new join.
+// No saved credentials change here.
+void prepareSelectedNetwork() {
+    connectPending = false;
+    stopConfigPortal();
+    debugApStarted = false;
 }
 
 // WiFi station mode
@@ -142,6 +171,10 @@ void startWiFiStation() {
         esp_wifi_sta_enterprise_enable();
         WiFi.begin(savedSSID.c_str());
     } else {
+        // The native menu supports open and WPA/WPA2/WPA3 personal networks.
+        // Arduino defaults to WPA2; allow saved open/WPA networks to reconnect,
+        // while a nonempty saved password never permits an open-network join.
+        WiFi.setMinSecurity(savedPass.length() ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN);
         WiFi.begin(savedSSID.c_str(), savedPass.c_str());
     }
 }
@@ -197,18 +230,19 @@ bool beginConnect() {
     startWiFiStation();
 
     connectPending = true;
-    connectDeadline = millis() + (isEnterprise() ? kEnterpriseAsyncTimeoutMs : kWifiTimeoutMs);
+    connectStarted = millis();
+    connectTimeout = isEnterprise() ? kEnterpriseAsyncTimeoutMs : kWifiTimeoutMs;
     return true;
 }
 
 ConnectResult pollConnect() {
     if (!connectPending) return ConnectResult::Failed;
-    if (WiFi.status() == WL_CONNECTED) {
+    if (WiFi.status() == WL_CONNECTED && static_cast<uint32_t>(WiFi.localIP()) != 0) {
         connectPending = false;
         onStationConnected();
         return ConnectResult::Connected;
     }
-    if (millis() > connectDeadline) {
+    if (static_cast<uint32_t>(millis() - connectStarted) >= connectTimeout) {
         connectPending = false;
         Serial.println("WiFi connection timed out");
         return ConnectResult::Failed;
@@ -298,7 +332,7 @@ void startDebugAccessPoint() {
     }
 
     debugApStarted = true;
-    Serial.printf("Debug AP started: %s (pass: %s)\n", DEBUG_AP_SSID, DEBUG_AP_PASS);
+    Serial.printf("Debug AP started: %s\n", DEBUG_AP_SSID);
 }
 
 // Non-blocking config portal.
@@ -315,7 +349,7 @@ void startConfigPortal() {
     WiFi.softAPConfig(AP_IP, AP_IP, IPAddress(255, 255, 255, 0));
     WiFi.softAP(AP_SSID, AP_PASS);
     startDebugServer();
-    Serial.printf("AP started: %s (pass: %s)\n", AP_SSID, AP_PASS);
+    Serial.printf("AP started: %s\n", AP_SSID);
     Serial.printf("Config page: http://%s\n", WiFi.softAPIP().toString().c_str());
     Serial.printf("Camera debug page: http://%s:81/\n", WiFi.softAPIP().toString().c_str());
 
@@ -346,13 +380,16 @@ void startConfigPortal() {
             return;
         }
 
-        saveSettings(ssid,
-                     pass,
-                     gatewayKey,
-                     eapIdentity,
-                     debugApEnabled,
-                     cameraProfile,
-                     photoRecapEnabled);
+        if (!saveSettings(ssid,
+                          pass,
+                          gatewayKey,
+                          eapIdentity,
+                          debugApEnabled,
+                          cameraProfile,
+                          photoRecapEnabled)) {
+            configServer.send(500, "text/plain", "Could not save settings. Try again");
+            return;
+        }
         configServer.send(200, "text/html", WebUi::SAVED_HTML);
         delay(2000);
         ESP.restart();

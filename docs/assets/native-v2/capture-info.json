@@ -1,0 +1,28 @@
+{
+  "appvar": "V21E0446",
+  "session": "B643D242",
+  "source_sha256": "2d9c2348ee88abb4c5fadcf4eeb5dc2f4fed41a1d49c3ec9299aeb9941374734",
+  "payload_bytes": 32918,
+  "payload_sha256": "e1c2c9e6528da0957cf34ba81008f99995ce94453935740a962c5e861b12600c",
+  "frame_bytes": [
+    4546,
+    3231,
+    3836,
+    3822,
+    4569,
+    4504,
+    4025,
+    4297
+  ],
+  "screens": [
+    "menu_scan_question",
+    "loading",
+    "answer",
+    "problem",
+    "steps",
+    "history",
+    "wifi_networks",
+    "wifi_password"
+  ],
+  "capture_kind": "actual calculator framebuffer, test-only deterministic inputs"
+}

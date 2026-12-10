@@ -9,6 +9,15 @@
 
 #include "config.h"
 #include "wifi_manager.h"
+#include "scan_document.h"
+
+#ifdef TIAI_CE_USB
+#define CGPT_AI_PRINTF(...) ((void)0)
+#define CGPT_AI_PRINTLN(...) ((void)0)
+#else
+#define CGPT_AI_PRINTF(...) Serial.printf(__VA_ARGS__)
+#define CGPT_AI_PRINTLN(...) Serial.println(__VA_ARGS__)
+#endif
 
 namespace AIGateway {
 
@@ -37,6 +46,7 @@ struct RequestOptions {
     const String &imageBase64;
     String instructions;
     bool isVision;
+    uint16_t maxOutputTokens = kMaxOutputTokens;
 };
 
 struct RequestResult {
@@ -83,7 +93,7 @@ String buildVisionInstructions() {
 }
 
 void logDnsState(const char *prefix) {
-    Serial.printf("%s dns1=%s dns2=%s\n",
+    CGPT_AI_PRINTF("%s dns1=%s dns2=%s\n",
                   prefix,
                   WiFi.dnsIP(0).toString().c_str(),
                   WiFi.dnsIP(1).toString().c_str());
@@ -92,12 +102,12 @@ void logDnsState(const char *prefix) {
 bool ensureGatewayHostResolves() {
     IPAddress resolved;
     if (WiFi.hostByName(GATEWAY_HOST, resolved)) {
-        Serial.printf("DNS OK: %s -> %s\n", GATEWAY_HOST, resolved.toString().c_str());
+        CGPT_AI_PRINTF("DNS OK: %s -> %s\n", GATEWAY_HOST, resolved.toString().c_str());
         return true;
     }
 
     logDnsState("DNS fail:");
-    Serial.println("Reconnecting WiFi to recover DNS...");
+    CGPT_AI_PRINTLN("Reconnecting WiFi to recover DNS...");
     WifiManager::disconnect();
     delay(kWifiReconnectDelayMs);
     if (!WifiManager::connect(kWifiReconnectTimeoutMs)) {
@@ -105,7 +115,7 @@ bool ensureGatewayHostResolves() {
     }
 
     if (WiFi.hostByName(GATEWAY_HOST, resolved)) {
-        Serial.printf("DNS OK after reconnect: %s -> %s\n",
+        CGPT_AI_PRINTF("DNS OK after reconnect: %s -> %s\n",
                       GATEWAY_HOST, resolved.toString().c_str());
         return true;
     }
@@ -128,7 +138,7 @@ String buildTextRequestBody(const RequestOptions &options) {
     doc["model"] = GATEWAY_MODEL;
     doc["instructions"] = options.instructions.c_str();
     doc["temperature"] = kRequestTemperature;
-    doc["max_output_tokens"] = kMaxOutputTokens;
+    doc["max_output_tokens"] = options.maxOutputTokens;
     doc["store"] = false;
 
     JsonArray input = doc.createNestedArray("input");
@@ -173,7 +183,7 @@ String buildVisionRequestBody(const RequestOptions &options) {
     body += "},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/jpeg;base64,";
     body += options.imageBase64;
     body += "\"}]}],\"max_output_tokens\":";
-    body += String(kMaxOutputTokens);
+    body += String(options.maxOutputTokens);
     body += ",\"temperature\":";
     body += String(kRequestTemperature, 1);
     body += ",\"store\":false}";
@@ -267,7 +277,7 @@ RequestResult runRequest(const String &body, const String &apiKey) {
     }
     http.end();
 
-    Serial.printf("API result code: %d\n", result.httpCode);
+    CGPT_AI_PRINTF("API result code: %d\n", result.httpCode);
     return result;
 }
 
@@ -277,7 +287,7 @@ RequestResult runRequestWithRetry(const String &body, const String &apiKey) {
         return result;
     }
 
-    Serial.printf("Transport error %d. Retrying once...\n", result.httpCode);
+    CGPT_AI_PRINTF("Transport error %d. Retrying once...\n", result.httpCode);
     delay(kTransportRetryDelayMs);
     WifiManager::disconnect();
     delay(kWifiReconnectDelayMs);
@@ -321,14 +331,14 @@ String chat(const String &userMessage, const String &imageBase64) {
     } else if (result.httpCode > 0) {
         response = "API error " + String(result.httpCode) + ": " +
                    extractErrorMessage(result.rawBody);
-        Serial.println(response);
+        CGPT_AI_PRINTLN(response);
     } else {
         if (result.rawBody == "connection refused") {
             response = "DNS/NET ERROR";
         } else {
             response = "HTTP error " + String(result.httpCode) + ": " + result.rawBody;
         }
-        Serial.println(response);
+        CGPT_AI_PRINTLN(response);
     }
 
     return response;
@@ -346,7 +356,7 @@ void swapConversation(Conversation &other) {
 
 String ask(const String &prompt) {
     conversation = {};
-    Serial.println("Conversation cleared");
+    CGPT_AI_PRINTLN("Conversation cleared");
     return chat(prompt, "");
 }
 
@@ -358,4 +368,66 @@ String solveImage(const String &imageBase64) {
     return chat("", imageBase64);
 }
 
+
+// One image request also supplies the history title and all display sections.
+// Deliberately avoids changing Wi-Fi configuration/reconnecting from this worker.
+bool solveQuestionImage(const String &imageBase64, ScanDocument::Document &solution,
+                        String &error) {
+    if (!WifiManager::isConnected()) { error = "WiFi disconnected. Open WiFi and connect."; return false; }
+    const String apiKey = WifiManager::getGatewayKey();
+    if (apiKey.isEmpty()) { error = "Configure the AI Gateway key first."; return false; }
+    if (imageBase64.isEmpty()) { error = "Camera capture failed. Please retry."; return false; }
+    IPAddress resolved;
+    if (!WiFi.hostByName(GATEWAY_HOST, resolved)) {
+        error = "Cannot reach AI Gateway. Check WiFi and retry."; return false;
+    }
+    const String instructions =
+        "You are the vision tutor in a TI-84 calculator. Read the photographed question. "
+        "Return ONLY one JSON object with exactly these keys: "
+        "\"needs_retake\" (boolean), \"title\", \"problem\", \"answer\", \"steps\" (all strings). "
+        "If the question is blurry, cropped, missing essential values, or unreadable, set "
+        "needs_retake=true; use problem for a brief retake instruction and leave answer and "
+        "steps empty. Never guess hidden numbers or invent the problem. "
+        "Otherwise set needs_retake=false. title is a descriptive problem name, at most 64 "
+        "characters, suitable for a chat list. problem faithfully transcribes the visible "
+        "question and given values, max 1024 characters. answer states the final result first, "
+        "with variable names, correct units, all roots/cases, and labels matching the image. "
+        "Give exact values when possible and clearly label any approximations; max 1024 "
+        "characters. steps explains how to solve it in short numbered steps, max 3968 "
+        "characters. For multiple visible parts, preserve their labels in answer and steps. "
+        "Use plain ASCII only, newlines between steps, x^2, sqrt(x), pi, <=, >= and "
+        "parenthesized fractions (a+b)/(c+d). No Markdown, code fences, LaTeX or tables. "
+        "Do not include the title in the other fields. Keep explanations concise and complete.";
+    const String prompt = "Read and solve the question shown, with the final result and worked steps.";
+    const RequestOptions options{prompt, imageBase64, instructions, true, 1600};
+    const String body = buildRequestBody(options);
+    if (body.isEmpty()) { error = "Image request exceeds available memory."; return false; }
+    const RequestResult result = runRequest(body, apiKey);
+    if (result.httpCode != 200) {
+        if (result.httpCode == 401 || result.httpCode == 403)
+            error = "AI Gateway access denied. Check the configured key.";
+        else if (result.httpCode == 429)
+            error = "AI Gateway is busy. Wait briefly and retry.";
+        else if (result.httpCode > 0)
+            error = "AI Gateway error " + String(result.httpCode) + ". Please retry.";
+        else error = "AI connection timed out or failed. Check WiFi and retry.";
+        return false;
+    }
+    if (result.rawBody.length() > ScanDocument::kMaxJson * 2) {
+        error = "AI response too large. Scan one question."; return false;
+    }
+    String response;
+    if (!extractOutputText(result.rawBody, response)) {
+        error = "AI returned no usable solution. Please retry."; return false;
+    }
+    std::string parseError;
+    if (!ScanDocument::parse(std::string(response.c_str(), response.length()), solution, parseError)) {
+        error = String(parseError.c_str()); return false;
+    }
+    return true;
+}
+
 }  // namespace AIGateway
+
+#undef CGPT_AI_PRINTF
+#undef CGPT_AI_PRINTLN

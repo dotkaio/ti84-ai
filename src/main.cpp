@@ -10,6 +10,9 @@
 #include "camera.h"
 #include "config.h"
 #include "wifi_manager.h"
+#ifdef TIAI_CE_USB
+#include "ce_commands.h"
+#endif
 
 namespace {
 
@@ -117,6 +120,12 @@ bool sendUsbCameraFrame() {
 }
 
 void handleUsbCameraCommand(const String &command) {
+#ifdef TIAI_CE_USB
+    if (CeScan::busy() && (command == kUsbCameraFrame || command == kUsbCameraCapture)) {
+        Serial.println("TI84_CAMERA_BUSY");
+        return;
+    }
+#endif
     if (command == kUsbCameraFrame) {
         if (!sendUsbCameraFrame()) {
             Serial.print("TIAI/1 FRAME ERROR\n");
@@ -133,7 +142,10 @@ void handleUsbCameraCommand(const String &command) {
         return;
     }
     if (command.startsWith("TIAI ")) {
-        handleCeCommand(command.substring(5));
+        String ceCommand = command.substring(5);
+        handleCeCommand(ceCommand);
+        // WJOIN includes a password encoded as hex; erase both live copies.
+        for (size_t i = 0; i < ceCommand.length(); ++i) ceCommand.setCharAt(i, '\0');
         return;
     }
 #endif
@@ -165,6 +177,8 @@ void handleUsbCameraCommands() {
             if (!usbCommandOverflow && usbCommandBuffer.length() > 0) {
                 handleUsbCameraCommand(usbCommandBuffer);
             }
+            for (size_t i = 0; i < usbCommandBuffer.length(); ++i)
+                usbCommandBuffer.setCharAt(i, '\0');
             usbCommandBuffer = "";
             usbCommandOverflow = false;
             continue;
@@ -676,6 +690,14 @@ void writeCeResponse(const String &value) {
 }
 
 void handleCeCommand(const String &command) {
+    if (command.startsWith("V2 ")) {
+        CeCommands::handle(command);
+        return;
+    }
+    if (CeScan::busy() && command != "PING") {
+        writeCeResponse("SCAN RUNNING");
+        return;
+    }
     if (command == "PING") {
         writeCeResponse("CE READY");
         return;
@@ -819,6 +841,9 @@ void setup() {
     WifiManager::loadCredentials();
     Camera::applyQualityProfile(WifiManager::cameraQualityProfile());
     Serial.println("Camera init deferred until first photo/debug use.");
+#ifdef TIAI_CE_USB
+    CeScan::init();
+#endif
 
 #ifndef TIAI_CE_USB
     cbl.setLines(PIN_TIP, PIN_RING);
@@ -826,17 +851,28 @@ void setup() {
     cbl.setupCallbacks(header, data, kMaxDataLen, onReceived, onRequest);
 #endif
 
+#ifdef TIAI_CE_USB
+    // The native three-option menu remembers a successfully joined network.
+    if (!WifiManager::beginConnect()) {
+        Serial.println("No WiFi profile. Open WiFi on the calculator.");
+        WifiManager::startConfigPortal();
+    }
+#else
     if (!WifiManager::hasCredentials()) {
         Serial.println("No credentials. Starting config portal...");
         WifiManager::startConfigPortal();
     } else {
         Serial.println("Credentials loaded. Use calculator CONNECT to join WiFi.");
     }
+#endif
 
     Serial.println("Ready. Waiting for calculator...");
 }
 
 void loop() {
+#ifdef TIAI_CE_USB
+    CeWifi::tick();
+#endif
     handleUsbCameraCommands();
 #ifndef TIAI_CE_USB
     cbl.eventLoopTick(true);
@@ -849,7 +885,12 @@ void loop() {
                       now / 1000, unlocked, WiFi.status(), WifiManager::isConnectPending());
     }
 
+#ifdef TIAI_CE_USB
+    // Camera/network work is serialized with the scan worker and WiFi join.
+    if (!CeScan::busy() && !CeWifi::busy()) WifiManager::handleConfigPortal();
+#else
     WifiManager::handleConfigPortal();
+#endif
 
     if (WifiManager::isConnectPending()) {
         WifiManager::ConnectResult result = WifiManager::pollConnect();

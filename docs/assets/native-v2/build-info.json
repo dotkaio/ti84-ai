@@ -1,0 +1,15 @@
+{
+  "calculator-ce/bin/TIAICE.8xp": {
+    "bytes": 12673,
+    "sha256": "cd28324a197b4e003dda0e04cbb94a25a9c27b6484e15de95e8804d6d7c0411b"
+  },
+  ".pio/deepseek-build/xiao_esp32s3_ce/firmware.bin": {
+    "bytes": 1352768,
+    "sha256": "cea849d745947f6c825fa73e00363aa0159cb43133d9f2cd110d246078d0da4a"
+  },
+  "xiao_install": "Pending manual BOOT/RESET; current device still responds with legacy TIAI/1.",
+  "firmware_usage": {
+    "static_ram_bytes": 97200,
+    "flash_bytes": 1332558
+  }
+}

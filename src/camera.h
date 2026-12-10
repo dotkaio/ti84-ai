@@ -2,13 +2,23 @@
 
 #include <Arduino.h>
 #include "esp_camera.h"
+#include "jpeg_decoder.h"
 #include "mbedtls/base64.h"
 #include "camera_pins.h"
 #include "config.h"
 
+#ifdef TIAI_CE_USB
+#define CGPT_CAMERA_PRINTF(...) ((void)0)
+#define CGPT_CAMERA_PRINTLN(...) ((void)0)
+#else
+#define CGPT_CAMERA_PRINTF(...) Serial.printf(__VA_ARGS__)
+#define CGPT_CAMERA_PRINTLN(...) Serial.println(__VA_ARGS__)
+#endif
+
 namespace Camera {
 
 static bool initialized = false;
+static bool previewActive = false;
 static uint8_t *lastJpeg = nullptr;
 static size_t lastJpegLen = 0;
 static uint16_t lastJpegWidth = 0;
@@ -57,7 +67,7 @@ static bool storeLastCapture(camera_fb_t *fb) {
 
     uint8_t *copy = allocBuffer(fb->len);
     if (!copy) {
-        Serial.println("JPEG copy malloc failed");
+        CGPT_CAMERA_PRINTLN("JPEG copy malloc failed");
         return false;
     }
 
@@ -68,7 +78,7 @@ static bool storeLastCapture(camera_fb_t *fb) {
     lastJpegWidth = fb->width;
     lastJpegHeight = fb->height;
     lastCaptureMs = millis();
-    Serial.printf("Stored last JPEG: %u bytes (%ux%u)\n",
+    CGPT_CAMERA_PRINTF("Stored last JPEG: %u bytes (%ux%u)\n",
                   (unsigned)lastJpegLen, lastJpegWidth, lastJpegHeight);
     return true;
 }
@@ -113,7 +123,7 @@ bool init() {
 
     esp_err_t err = esp_camera_init(&config);
     if (err != ESP_OK) {
-        Serial.printf("Camera init failed: 0x%x\n", err);
+        CGPT_CAMERA_PRINTF("Camera init failed: 0x%x\n", err);
         return false;
     }
 
@@ -141,7 +151,7 @@ bool init() {
     }
 
     initialized = true;
-    Serial.println("Camera initialized (vflip enabled, hmirror disabled)");
+    CGPT_CAMERA_PRINTLN("Camera initialized (vflip enabled, hmirror disabled)");
     return true;
 }
 
@@ -154,7 +164,7 @@ bool applyQualityProfile(uint8_t profile) {
         configuredFrameSize = FRAMESIZE_QVGA;
         configuredJpegQuality = 15;
         configuredProfile = CAM_PROFILE_LOW;
-        Serial.println("Camera quality preset limited by missing PSRAM");
+        CGPT_CAMERA_PRINTLN("Camera quality preset limited by missing PSRAM");
         return true;
     }
 
@@ -163,7 +173,7 @@ bool applyQualityProfile(uint8_t profile) {
     configuredJpegQuality = jpegQuality;
 
     if (!initialized) {
-        Serial.printf("Queued camera preset %u (%d, q=%d)\n",
+        CGPT_CAMERA_PRINTF("Queued camera preset %u (%d, q=%d)\n",
                       configuredProfile,
                       static_cast<int>(configuredFrameSize),
                       configuredJpegQuality);
@@ -172,38 +182,54 @@ bool applyQualityProfile(uint8_t profile) {
 
     sensor_t *s = esp_camera_sensor_get();
     if (!s) {
-        Serial.println("Camera sensor unavailable for preset apply");
+        CGPT_CAMERA_PRINTLN("Camera sensor unavailable for preset apply");
         return false;
     }
 
     if (s->set_framesize(s, configuredFrameSize) != 0) {
-        Serial.println("Camera set_framesize failed");
+        CGPT_CAMERA_PRINTLN("Camera set_framesize failed");
         return false;
     }
     if (s->set_quality(s, configuredJpegQuality) != 0) {
-        Serial.println("Camera set_quality failed");
+        CGPT_CAMERA_PRINTLN("Camera set_quality failed");
         return false;
     }
 
-    Serial.printf("Applied camera preset %u (%d, q=%d)\n",
+    previewActive = false;
+    CGPT_CAMERA_PRINTF("Applied camera preset %u (%d, q=%d)\n",
                   configuredProfile,
                   static_cast<int>(configuredFrameSize),
                   configuredJpegQuality);
     return true;
 }
 
+// Restore the configured photo profile before every high-resolution capture.
+static bool restorePhotoMode() {
+    if (!previewActive) return true;
+    sensor_t *sensor = esp_camera_sensor_get();
+    if (!sensor || sensor->set_framesize(sensor, configuredFrameSize) != 0 ||
+        sensor->set_quality(sensor, configuredJpegQuality) != 0) return false;
+    previewActive = false;
+    for (int i = 0; i < 2; ++i) {
+        camera_fb_t *stale = esp_camera_fb_get();
+        if (stale) esp_camera_fb_return(stale);
+    }
+    return true;
+}
+
 camera_fb_t* capture() {
     if (!initialized && !init()) return nullptr;
+    if (!restorePhotoMode()) return nullptr;
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (fb) esp_camera_fb_return(fb);
 
     fb = esp_camera_fb_get();
     if (!fb) {
-        Serial.println("Camera capture failed");
+        CGPT_CAMERA_PRINTLN("Camera capture failed");
         return nullptr;
     }
-    Serial.printf("Captured %u bytes JPEG (%dx%d)\n", fb->len, fb->width, fb->height);
+    CGPT_CAMERA_PRINTF("Captured %u bytes JPEG (%dx%d)\n", fb->len, fb->width, fb->height);
     return fb;
 }
 
@@ -218,7 +244,7 @@ String captureBase64() {
 
     uint8_t *b64buf = allocBuffer(olen + 1);
     if (!b64buf) {
-        Serial.println("Base64 malloc failed");
+        CGPT_CAMERA_PRINTLN("Base64 malloc failed");
         esp_camera_fb_return(fb);
         return "";
     }
@@ -230,7 +256,7 @@ String captureBase64() {
     String result((char *)b64buf);
     free(b64buf);
 
-    Serial.printf("Base64 encoded: %u bytes\n", result.length());
+    CGPT_CAMERA_PRINTF("Base64 encoded: %u bytes\n", result.length());
     return result;
 }
 
@@ -242,7 +268,7 @@ bool capturePreviewJpeg(uint8_t **outBuf, size_t *outLen) {
 
     uint8_t *copy = allocBuffer(fb->len);
     if (!copy) {
-        Serial.println("Preview JPEG malloc failed");
+        CGPT_CAMERA_PRINTLN("Preview JPEG malloc failed");
         esp_camera_fb_return(fb);
         return false;
     }
@@ -254,17 +280,72 @@ bool capturePreviewJpeg(uint8_t **outBuf, size_t *outLen) {
     return true;
 }
 
+
+// Native CE preview: the XIAO decodes a small JPEG once, then sends exactly
+// 19,200 RGB332 bytes. The calculator can scale this sprite without JPEG work.
+// Sensor stays in preview mode across frames; capture() restores photo quality.
+bool capturePreviewRgb332(uint8_t **outBuf, size_t *outLen) {
+    if (!outBuf || !outLen) return false;
+    *outBuf = nullptr; *outLen = 0;
+    if (!initialized && !init()) return false;
+    if (!previewActive) {
+        sensor_t *sensor = esp_camera_sensor_get();
+        if (!sensor) return false;
+        // Mark first: a partial register update must still be restored later.
+        previewActive = true;
+        if (sensor->set_framesize(sensor, FRAMESIZE_QQVGA) != 0 ||
+            sensor->set_quality(sensor, 18) != 0) {
+            restorePhotoMode();
+            return false;
+        }
+        for (int i = 0; i < 2; ++i) {
+            camera_fb_t *stale = esp_camera_fb_get();
+            if (stale) esp_camera_fb_return(stale);
+        }
+    }
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) return false;
+    if (fb->format != PIXFORMAT_JPEG || fb->width != 160 || fb->height != 120) {
+        esp_camera_fb_return(fb); return false;
+    }
+    uint8_t *rgb = allocBuffer(160 * 120 * 3);
+    uint8_t *out = allocBuffer(160 * 120);
+    if (!rgb || !out) {
+        free(rgb); free(out); esp_camera_fb_return(fb); return false;
+    }
+    esp_jpeg_image_cfg_t config{};
+    config.indata = fb->buf;
+    config.indata_size = fb->len;
+    config.outbuf = rgb;
+    config.outbuf_size = 160 * 120 * 3;
+    config.out_format = JPEG_IMAGE_FORMAT_RGB888;
+    config.out_scale = JPEG_IMAGE_SCALE_0;
+    config.flags.swap_color_bytes = 0;
+    esp_jpeg_image_output_t image{};
+    const bool decoded = esp_jpeg_decode(&config, &image) == ESP_OK &&
+        image.width == 160 && image.height == 120 && image.output_len == 160 * 120 * 3;
+    esp_camera_fb_return(fb);
+    if (!decoded) { free(rgb); free(out); return false; }
+    for (size_t i = 0; i < 160 * 120; ++i)
+        out[i] = (rgb[3 * i] & 0xe0) | ((rgb[3 * i + 1] & 0xe0) >> 3) |
+                 (rgb[3 * i + 2] >> 6);
+    free(rgb);
+    *outBuf = out; *outLen = 160 * 120;
+    return true;
+}
+
 // Captures one grayscale frame and box-averages it down to width x height.
 // The caller frees *outBuf. The sensor is switched to grayscale for the single
 // capture and restored to JPEG afterwards.
 bool captureGrayscaleThumb(int width, int height, uint8_t **outBuf, size_t *outLen) {
     if (!outBuf || !outLen || width <= 0 || height <= 0) return false;
     if (!initialized && !init()) return false;
+    if (!restorePhotoMode()) return false;
 
     sensor_t *s = esp_camera_sensor_get();
     if (!s) return false;
     if (s->set_pixformat(s, PIXFORMAT_GRAYSCALE) != 0) {
-        Serial.println("Grayscale pixformat failed");
+        CGPT_CAMERA_PRINTLN("Grayscale pixformat failed");
         return false;
     }
     // Discard frames captured before the format switch took effect.
@@ -275,19 +356,19 @@ bool captureGrayscaleThumb(int width, int height, uint8_t **outBuf, size_t *outL
     camera_fb_t *fb = esp_camera_fb_get();
     s->set_pixformat(s, PIXFORMAT_JPEG);
     if (!fb) {
-        Serial.println("Grayscale capture failed");
+        CGPT_CAMERA_PRINTLN("Grayscale capture failed");
         return false;
     }
     if (fb->format != PIXFORMAT_GRAYSCALE || fb->len < fb->width * fb->height) {
         esp_camera_fb_return(fb);
-        Serial.println("Unexpected grayscale frame format");
+        CGPT_CAMERA_PRINTLN("Unexpected grayscale frame format");
         return false;
     }
 
     uint8_t *out = allocBuffer(static_cast<size_t>(width) * height);
     if (!out) {
         esp_camera_fb_return(fb);
-        Serial.println("Thumbnail malloc failed");
+        CGPT_CAMERA_PRINTLN("Thumbnail malloc failed");
         return false;
     }
 
@@ -323,3 +404,6 @@ bool hasLastCapture() { return lastJpeg != nullptr && lastJpegLen > 0; }
 uint8_t qualityProfile() { return configuredProfile; }
 
 }  // namespace Camera
+
+#undef CGPT_CAMERA_PRINTF
+#undef CGPT_CAMERA_PRINTLN

@@ -1,0 +1,11 @@
+{
+  "name": "TIAICE",
+  "type": 6,
+  "archived": false,
+  "fileBytes": 12673,
+  "fileSha256": "cd28324a197b4e003dda0e04cbb94a25a9c27b6484e15de95e8804d6d7c0411b",
+  "variableBytes": 12599,
+  "variableSha256": "ea6f3bee22b7dae4c50fb1b2820dbb05c54e967e125141697f4cea83078ca0af",
+  "verified": "byte-for-byte read-back",
+  "nativeLaunch": "production entrypoint not exercised in this transfer; separate production-renderer probe passed"
+}

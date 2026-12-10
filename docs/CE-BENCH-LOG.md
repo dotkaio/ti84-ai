@@ -64,3 +64,51 @@ not a live AI response.
 
 The renderer removes repeated coordinate divisions using a 513-byte horizontal
 edge cache. This has not been benchmarked on the eZ80; no frame-rate claim is made.
+
+## 2026-12-10 — Scan question, History and WiFi menu
+
+The native menu now has three primary actions: **Scan question**, **History**
+and **WiFi**. Scan opens the continuous preview, ENTER starts one capture/AI
+job, and the result is divided into Answer, Problem and Steps. History keeps
+the newest 50 titled completed scans on XIAO flash. WiFi lists detected networks
+and accepts a masked password directly on the calculator. The v2 firmware
+and native client must be installed together.
+
+| Check | Result | Evidence / limit |
+| --- | --- | --- |
+| Downloaded CE toolchain build | Pass | `TIAICE.8xp` is 12,673 bytes, down from 15,238 bytes (16.8%). Warnings treated as errors; size optimization enabled. |
+| XIAO CE firmware build | Pass | Static RAM 97,200/327,680 bytes; flash 1,332,558/3,145,728 bytes. Firmware file is 1,352,768 bytes. |
+| Protocol boundary checks | Pass on host | 39 cases and 30,000 malformed-input trials under address/undefined-behavior sanitizers. |
+| Native transport/UI checks | Pass on host | 14 checks, including stale replies, binary boundaries, drain/reset behavior, capture-once, structured documents and silent preview timeout. |
+| Scan/history checks | Pass on host | Schema/math normalization, bounded records, CRC, retention, reboot recovery, interrupted writes, snapshots, storage preservation and lock failures. |
+| WiFi checks | Pass on host | Scan/join timeouts, generation selection, password bounds, DHCP-aware status, successful-only credential persistence and preserving previous settings. |
+| Eight new UI screens | Pass on physical CE | Production renderers with explicit test fixtures; all decoded 320x240 framebuffers inspected for clipping/readability. |
+| Temporary probe cleanup | Pass | Removed only three exact hash-verified probe variables; returned calculator to home. |
+| Production TIAICE transfer | Pass | Previous variable backed up; new program installed in RAM and read back byte-for-byte. Runtime libraries retained. |
+| Current XIAO USB transport | Pass for existing firmware | Camera ping and legacy TIAI/1 ping answered. V2 HELLO returned unknown command, confirming old firmware remains installed. |
+| XIAO v2 firmware installation | Pending manual BOOT/RESET | Automatic ROM-loader connection failed with no serial data. Attempt was a read-only backup; no flash write or erase occurred. |
+| New live camera-to-AI flow | Not verified on hardware | Requires matching v2 XIAO firmware and a separate direct OTG run. Host tests and UI fixtures do not establish physical throughput or model accuracy. |
+| New network authentication and history reboot | Not verified on hardware | Mock tests passed; actual radio join and flash persistence remain pending. |
+
+[Physical UI evidence and metadata](assets/native-v2/README.md) |
+[Native protocol and behavior](CE-PROTOCOL-V2.md)
+
+Native file SHA-256:
+`cd28324a197b4e003dda0e04cbb94a25a9c27b6484e15de95e8804d6d7c0411b`.
+Read-back variable SHA-256:
+`ea6f3bee22b7dae4c50fb1b2820dbb05c54e967e125141697f4cea83078ca0af`.
+Firmware SHA-256:
+`cea849d745947f6c825fa73e00363aa0159cb43133d9f2cd110d246078d0da4a`.
+
+Use `sh tools/test_ce_v2.sh` for the reproducible host suite. After updating
+the XIAO, `tools/ce-bench/native_v2_smoke.py --port <port>` checks HELLO,
+preview frames, history and WiFi scan without submitting an AI request.
+Its optional `--solve` performs a real capture/request; inspect camera framing
+first. USB timing from that Mac test is not calculator preview frame rate.
+
+The existing Mac stock-OS relay was restored after exclusive calculator USB
+verification. Its startup log confirmed home-screen listening for `5246 ENTER`.
+Three focused in-memory smoke-client checks also passed: fragmented headers
+across short serial timeouts, stale binary documents containing header-like
+bytes, and oversized diagnostics followed by a valid reply. No serial device
+was opened by those parser checks.

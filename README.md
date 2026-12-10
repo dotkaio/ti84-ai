@@ -6,68 +6,82 @@ Two hardware paths exist:
 
 | Path | Calculator | Connection | Status |
 |------|-----------|------------|--------|
-| **CE native (default)** | TI-84 Plus CE Python | Mini-USB OTG host port, USB data cable to XIAO | Bench-verified in parts; direct XIAO-to-calculator OTG not yet verified |
+| **CE native (default)** | TI-84 Plus CE / CE Python with native-program support | Mini-USB OTG host port, USB data cable to XIAO | New three-menu client and matching firmware build; complete native camera-to-AI round trip pending hardware verification |
 | **Legacy** (`xiao_esp32s3`) | TI-84 Plus (non-CE) | 2.5 mm link port, internal wiring | Original design; TI-BASIC program via `Send({1})` |
 
 ## Current Status
 
-Last updated from the [bench log](docs/CE-BENCH-LOG.md) dated 12-01-26. Work in progress on `calculator-ce/` (Take Picture view, JPEG decoder) and `tools/ce-bench/` is not yet committed.
+Updated December 10, 2026. The native calculator client and matching XIAO CE firmware implement **Scan question**, **History**, and **WiFi**. Both builds compile, and focused host tests cover the protocol, native UI state, WiFi selection/authentication logic, structured solutions, and history storage. These tests do not establish camera frame rate or a successful native AI round trip.
 
-Verified on the stock Mac-hosted USB bench:
+The new native client is installed byte-for-byte on the regular CE, and eight UI screens were checked using a physical calculator probe. The separate stock-OS Mac bench has previously verified calculator display, camera preview/capture, and Gateway requests. The newest XIAO firmware installation is pending a physical **BOOT/RESET** step; direct calculator-to-XIAO preview, authentication, and scan-to-solution behavior still require a complete hardware run. See the [bench log](docs/CE-BENCH-LOG.md) for exact evidence and outstanding checks.
 
-- Stock TI-84 Plus CE Python (OS 5.6.0.0020) acknowledges USB link mode.
-- Remote text on the calculator screen.
-- DeepSeek V4.1 Flash 1017 through Vercel AI Gateway, streamed text.
-- Math sample answers displayed on the calculator, including a formatted TI-BASIC result page.
-- XIAO USB camera preview from the Mac.
+## Native CE menu
 
-Still pending:
+| Position | Option | Flow |
+| --- | --- | --- |
+| **1** | **Scan question** | Open a continuous camera viewfinder, frame the question, press ENTER, see loading progress, then read the answer, recognized problem, and worked steps. |
+| **2** | **History** | Browse problem-based chat titles, newest first, and reopen a saved solution. |
+| **3** | **WiFi** | Scan available networks, choose one, enter its password on the calculator, and authenticate. |
 
-- Direct XIAO-to-calculator USB through the external OTG adapter.
-- Native `TIAICE.8xp` launch and AI round trip on the calculator.
-- Camera capture through the Gateway to the calculator.
-- Phone-originated prompts.
-- Battery and power-budget measurements.
+Use UP/DOWN or number keys 1–3 to choose an option, ENTER to open it, and CLEAR to go back.
 
-## Features
+### Scan question
 
-- Send typed prompts to DeepSeek V4.1 Flash 1017 through Vercel AI Gateway
-- Reply with context from up to four prior exchanges (`ConversationTurn` x 4)
-- Restore the previous answer from the menu
-- Take a photo and have it solved automatically
-- Optional "repeat image text before answer" mode (off by default)
-- Scroll through long responses line by line
-- Web config portal for WiFi (including WPA2-Enterprise identity), Gateway key, camera quality, and debug AP
-- Three camera quality profiles: Fast (VGA), Balanced (SXGA, default), Sharp (UXGA)
-- Camera debug hotspot (TI84CAM) with live preview on port 81, toggleable from the portal
-- USB camera preview for development without changing the computer's WiFi
-- Settings stored in ESP32 flash (NVS) and persist across reboots
-- Auto-reconnect and DNS recovery for flaky WiFi
+The XIAO prepares a 160×120 color preview for the calculator to display continuously. ENTER opens the loading screen immediately and submits one scan after any in-flight preview transfer finishes. The XIAO restores the configured photo quality, captures a fresh JPEG, and sends it directly to the AI. One AI request supplies a meaningful chat title, the recognized question, final results with labels/units, and numbered solution steps; a second title-generation request is unnecessary.
 
-## TI-84 Plus CE Python (default)
+The answer viewer separates **Answer**, **Problem**, and **Steps**, with scrolling and calculator-readable mathematical notation. Unreadable or incomplete images request a retake instead of saving a fabricated solution.
 
-The default PlatformIO environment is `xiao_esp32s3_ce`. The calculator runs the native `TIAICE.8xp` program as a USB host. The XIAO presents a USB CDC serial interface.
+The viewfinder retains its silent ten-second limit, starting with the first visible frame; no countdown is shown. CLEAR in the viewfinder leaves without sending a photo. CLEAR after the scan starts returns to the menu while the accepted job continues on the XIAO; its completed solution is available in History.
+
+### History
+
+The XIAO stores the newest **50 completed scan chats** in flash, including their titles, recognized problems, answers, and steps. Saved entries survive reboot and can be reopened without an internet connection. Writes are checked before replacement, and existing nonblank storage is never automatically formatted. If saving fails, the live result is explicitly marked **Not saved**.
+
+This history belongs to the native XIAO workflow. Earlier stock-OS Mac-relay chats remain in their existing Mac storage and are not automatically migrated.
+
+### WiFi
+
+The calculator lists up to 16 detected networks, with signal and security information. Select a supported personal network and enter its password; open networks do not require one. Password entry is masked and supports upper/lowercase letters, numbers, and symbols. Successful credentials are saved; a failed join preserves the previous saved configuration.
+
+The password-only flow supports open and personal WiFi. Enterprise authentication is unsupported in this build and is identified as requiring advanced setup. The existing web configuration portal still supplies the Gateway API key, camera profile, and debug hotspot controls. WiFi authentication itself does not require a Gateway key.
+
+## TI-84 Plus CE / CE Python (default)
+
+The default PlatformIO environment is `xiao_esp32s3_ce`. The calculator runs native `TIAICE.8xp` as a USB host; the XIAO presents a USB CDC interface. Both sides must support the matching [native protocol v2](docs/CE-PROTOCOL-V2.md). An older board firmware produces an update message.
 
 ### Build
 
-Put the [CE C/C++ Toolchain](https://ce-programming.github.io/toolchain/) on your PATH so `cedev-config` resolves (a copy is vendored under `CEdev/`, which is untracked). Then:
+Use the downloaded [CE C/C++ Toolchain](https://ce-programming.github.io/toolchain/) on the development Mac:
 
-```sh
-make -C calculator-ce
+~~~sh
+cd /Users/kaioferraz/Documents/Projects/ti84-ai
+export PATH="/Users/kaioferraz/Documents/Projects/toolchain/CEdev/bin:/Users/kaioferraz/Documents/Projects/toolchain/CEdev/binutils/bin:$PATH"
+make -B -C calculator-ce
 platformio run -e xiao_esp32s3_ce
-```
+~~~
 
-The calculator build writes `calculator-ce/bin/TIAICE.8xp`. The makefile uses `-Werror`.
+On another machine, put a compatible CE toolchain on PATH so `cedev-config` resolves, then run the same build commands from the repository root. The calculator output is `calculator-ce/bin/TIAICE.8xp`. Its build uses `-Oz`, compression, no C++ runtime, and `-Werror`; the image conversion and AI work run on the XIAO. See [native build and controls](calculator-ce/README.md) for the complete setup.
 
 ### Transfer and launch
 
-Transfer `calculator-ce/bin/TIAICE.8xp` and the CE runtime libraries (`GRAPHX`, `SRLDRVCE`, `USBDRVCE`) with TI Connect CE. Launch requires an environment that supports native CE programs. A successful transfer does not verify launch.
+Transfer `calculator-ce/bin/TIAICE.8xp` and matching CE runtime libraries **LibLoad**, **GRAPHX**, **SRLDRVCE**, and **USBDRVCE** with TI Connect CE. On an environment supporting native CE programs, launch `Asm(prgmTIAICE)`, then enter **5246 + ENTER** to open the menu. A successful transfer alone does not verify native launch.
 
-### First bench test
+The code is entered inside the native app. The separate stock-OS Mac relay's home-screen launcher is a different workflow.
 
-Use the calculator's mini-USB OTG host port and a USB data cable to the XIAO. Verify VBUS and the calculator's power budget before running Wi-Fi and the camera from the calculator's port. Test USB first, then text and photo requests, before any internal wiring.
+### First hardware run
 
-For the Mac-hosted bench that works today on stock OS, see the [bench workflow](tools/ce-bench/README.md). Next steps are listed in the [bench log](docs/CE-BENCH-LOG.md).
+Use the calculator's mini-USB OTG host port and a USB data cable to the XIAO. Verify VBUS and the calculator's power budget before running WiFi and the camera from its port. Verify the USB handshake first, then each menu flow, before internal wiring.
+
+The [stock-OS Mac bench](tools/ce-bench/README.md) remains available separately. It does not substitute for verification of the direct native path.
+
+## Shared firmware features
+
+- Three photo quality profiles: Fast (VGA), Balanced (SXGA), and Sharp (UXGA).
+- Web configuration for WiFi, Gateway key, camera quality, and debug hotspot settings.
+- Camera debug hotspot **TI84CAM**, with preview on port 81.
+- USB camera preview on a development Mac without changing its WiFi network.
+- Persistent settings in ESP32 NVS.
+- Legacy typed prompts, replies with up to four exchanges of context, previous-answer recall, and reconnect/DNS recovery remain available through the legacy workflow.
 
 ## Legacy TI-84 Plus
 
@@ -117,12 +131,17 @@ src/
   main.cpp            - link handling, command dispatch, TIAI_CE_USB path
   camera.h            - camera capture and preview helpers
   wifi_manager.h      - WiFi, config portal, debug AP, camera debug server
-  ai_gateway.h        - Vercel AI Gateway Responses client with retry and DNS recovery
+  ai_gateway.h        - Gateway client; structured native scan and legacy requests
+  ce_scan.h           - background capture, AI request, and save stages
+  scan_document.h     - bounded title/problem/answer/steps validation and encoding
+  chat_store.h        - persistent newest-50 scan history with checked atomic writes
+  ce_wifi.h           - native network scan and selected-network authentication
+  ce_commands.h       - native protocol v2 command dispatch
   web_ui.h            - config portal HTML
 calculator-ce/
-  src/main.c          - native TI-84 Plus CE Python client (USB OTG)
-  src/viewfinder.c/.h - JPEG thumbnail decoder for Take Picture (in progress)
-  src/picojpeg/       - vendored picojpeg decoder
+  src/main.c          - three-menu native CE client, preview, results/history/WiFi
+  src/viewfinder.c/.h  - retained JPEG decoder and regression fixtures
+  src/picojpeg/        - vendored decoder retained for compatibility tests
   makefile            - CE build (uses cedev-config)
 tools/
   build_program.py    - legacy TI-BASIC source and tokenizer
@@ -133,6 +152,7 @@ tools/
   ce-bench/           - Mac USB bench: AI84 relay, math image, calculator screen capture
 docs/
   CE-BENCH-LOG.md     - verified bench results and next run order
+  CE-PROTOCOL-V2.md   - native preview, scan, history, and WiFi contracts
   BUILD-CHECKLIST.md  - parts, tools, and bench tests
   LOCAL-SETUP.md      - prepared macOS environment
   PURCHASE-LIST.md
